@@ -374,34 +374,27 @@ def send_audience_push(audience, title, message=""):
 
 
 def notification_bell(user, audience):
-    unread = fetch_one("""
-        SELECT COUNT(*) AS count
+    # Камбанката показва само непрочетени известия. Прочетените не се пазят като архив в нея.
+    notices = fetch_all("""
+        SELECT n.*
         FROM app_notifications n
         WHERE n.audience=%s
           AND NOT EXISTS (
               SELECT 1 FROM app_notification_reads r
               WHERE r.notification_id=n.id AND r.user_id=%s
           )
-    """, (audience,user["id"]))["count"]
+        ORDER BY n.created_at DESC
+        LIMIT 40
+    """, (audience,user["id"]))
+    unread = len(notices)
 
     label = f"🔔 {unread}" if unread else "🔔"
     with st.popover(label, use_container_width=True):
         heading = "Административни известия" if audience == "admin" else "Известия"
         st.markdown(f"### {heading}")
-        notices = fetch_all("""
-            SELECT n.*,
-                   EXISTS(
-                       SELECT 1 FROM app_notification_reads r
-                       WHERE r.notification_id=n.id AND r.user_id=%s
-                   ) AS is_read
-            FROM app_notifications n
-            WHERE n.audience=%s
-            ORDER BY n.created_at DESC
-            LIMIT 40
-        """, (user["id"],audience))
-
         if not notices:
-            st.caption("Няма известия.")
+            st.caption("Няма нови известия.")
+            return
 
         icons = {
             "registration":"👤", "technical_issue":"🛠️", "vote":"🗳️",
@@ -409,37 +402,21 @@ def notification_bell(user, audience):
         }
         for notice in notices:
             icon = icons.get(notice["notification_type"], "🔔")
-            prefix = "" if notice["is_read"] else "🆕 "
-            st.markdown(f"**{prefix}{icon} {notice['title']}**")
+            st.markdown(f"**🆕 {icon} {notice['title']}**")
             if notice.get("message"):
                 st.caption(notice["message"])
             st.caption(notice["created_at"].strftime("%d.%m.%Y %H:%M"))
 
-            if notice.get("target_page") and st.button(
-                "Отвори", key=f"notice_open_{audience}_{notice['id']}", use_container_width=True
+            if st.button(
+                "Прочети", key=f"notice_read_{audience}_{notice['id']}", use_container_width=True
             ):
                 execute("""
                     INSERT INTO app_notification_reads(notification_id,user_id)
                     VALUES(%s,%s)
                     ON CONFLICT(notification_id,user_id) DO UPDATE SET read_at=NOW()
                 """, (notice["id"],user["id"]))
-                if audience == "neighbor":
-                    st.session_state.neighbor_page = notice["target_page"]
-                else:
-                    st.session_state.pending_admin_section = notice["target_page"]
-                    st.session_state.pending_staff_page = "Админ панел"
                 rerun()
             st.divider()
-
-        if unread and st.button("Маркирай всички като прочетени", key=f"notice_read_all_{audience}", use_container_width=True):
-            execute("""
-                INSERT INTO app_notification_reads(notification_id,user_id)
-                SELECT n.id,%s
-                FROM app_notifications n
-                WHERE n.audience=%s
-                ON CONFLICT(notification_id,user_id) DO UPDATE SET read_at=NOW()
-            """, (user["id"],audience))
-            rerun()
 
 
 def fmt(v): return f"{Decimal(v or 0):,.2f} {CURRENCY}".replace(","," ")
@@ -1513,22 +1490,24 @@ def documents_page():
 
 
 def _signature_component():
-    component_dir = Path("/tmp/building_manager_signature_component")
+    component_dir = Path("/tmp/building_manager_signature_component_v2")
     component_dir.mkdir(parents=True, exist_ok=True)
     index_file = component_dir / "index.html"
-    if not index_file.exists():
-        index_file.write_text("""<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,user-scalable=no\"><style>
-body{margin:0;background:#111b2c;color:#f8fafc;font-family:Arial,sans-serif}.wrap{padding:10px}canvas{display:block;width:100%;height:220px;background:#fff;border:2px solid #60a5fa;border-radius:12px;touch-action:none;box-sizing:border-box}.hint{font-size:14px;color:#cbd5e1;margin:0 0 8px}.actions{display:flex;gap:8px;margin-top:10px}button{flex:1;min-height:44px;border:0;border-radius:10px;font-weight:700;font-size:15px}#clear{background:#334155;color:#fff}#save{background:linear-gradient(135deg,#2563eb,#0891b2);color:#fff}</style></head><body><div class=\"wrap\"><p class=\"hint\">Подпишете се с пръст или мишка в бялото поле.</p><canvas id=\"pad\"></canvas><div class=\"actions\"><button id=\"clear\">Изчисти</button><button id=\"save\">Запази подписа</button></div></div><script>
-const canvas=document.getElementById('pad'),ctx=canvas.getContext('2d');let drawing=false,dirty=false;
-function send(type,value){window.parent.postMessage(Object.assign({isStreamlitMessage:true,type:type},value||{}),'*')}
-function resize(){const r=canvas.getBoundingClientRect(),d=Math.max(window.devicePixelRatio||1,1);const old=dirty?canvas.toDataURL():null;canvas.width=r.width*d;canvas.height=220*d;ctx.setTransform(d,0,0,d,0,0);ctx.lineWidth=3;ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#111827';if(old){const i=new Image();i.onload=()=>ctx.drawImage(i,0,0,r.width,220);i.src=old}}
-function point(e){const r=canvas.getBoundingClientRect(),t=e.touches?e.touches[0]:e;return [t.clientX-r.left,t.clientY-r.top]}
-function start(e){e.preventDefault();drawing=true;dirty=true;const p=point(e);ctx.beginPath();ctx.moveTo(p[0],p[1])}function move(e){if(!drawing)return;e.preventDefault();const p=point(e);ctx.lineTo(p[0],p[1]);ctx.stroke()}function end(e){if(e)e.preventDefault();drawing=false}
-canvas.addEventListener('pointerdown',start);canvas.addEventListener('pointermove',move);window.addEventListener('pointerup',end);canvas.addEventListener('touchstart',start,{passive:false});canvas.addEventListener('touchmove',move,{passive:false});canvas.addEventListener('touchend',end,{passive:false});
-document.getElementById('clear').onclick=()=>{ctx.clearRect(0,0,canvas.width,canvas.height);dirty=false;send('streamlit:setComponentValue',{value:null})};document.getElementById('save').onclick=()=>{if(!dirty){alert('Моля, поставете подпис.');return}send('streamlit:setComponentValue',{value:canvas.toDataURL('image/png')})};
-window.addEventListener('message',e=>{if(e.data&&e.data.type==='streamlit:render'){send('streamlit:setFrameHeight',{height:310})}});resize();send('streamlit:componentReady',{apiVersion:1});send('streamlit:setFrameHeight',{height:310});
+    # Always refresh the component source on server start/deploy, avoiding a stale /tmp copy.
+    index_file.write_text("""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><style>
+*{box-sizing:border-box}html,body{margin:0;background:#111b2c;color:#f8fafc;font-family:Arial,sans-serif}.wrap{padding:10px}.hint{font-size:14px;color:#cbd5e1;margin:0 0 8px}.padwrap{background:#fff;border:2px solid #60a5fa;border-radius:12px;overflow:hidden}canvas{display:block;width:100%;height:220px;background:#fff;touch-action:none}.actions{display:flex;gap:8px;margin-top:10px}button{flex:1;min-height:44px;border:0;border-radius:10px;font-weight:700;font-size:15px;touch-action:manipulation}#clear{background:#334155;color:#fff}#save{background:linear-gradient(135deg,#2563eb,#0891b2);color:#fff}.status{height:22px;margin-top:7px;color:#86efac;font-size:13px}</style></head><body><div class="wrap"><p class="hint">Подпишете се с пръст или мишка в бялото поле.</p><div class="padwrap"><canvas id="pad"></canvas></div><div class="actions"><button type="button" id="clear">Изчисти</button><button type="button" id="save">Запази подписа</button></div><div id="status" class="status"></div></div><script>
+const canvas=document.getElementById('pad'),ctx=canvas.getContext('2d'),statusEl=document.getElementById('status');let drawing=false,dirty=false,last=null;
+function send(type,payload){window.parent.postMessage(Object.assign({isStreamlitMessage:true,type:type},payload||{}),'*')}
+function setup(){let rect=canvas.getBoundingClientRect();let ratio=Math.max(window.devicePixelRatio||1,1);canvas.width=Math.max(1,Math.round(rect.width*ratio));canvas.height=Math.round(220*ratio);ctx.setTransform(ratio,0,0,ratio,0,0);ctx.lineWidth=3;ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#111827';ctx.fillStyle='#fff';ctx.fillRect(0,0,rect.width,220)}
+function pos(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}}
+canvas.addEventListener('pointerdown',e=>{e.preventDefault();canvas.setPointerCapture(e.pointerId);drawing=true;dirty=true;last=pos(e);ctx.beginPath();ctx.moveTo(last.x,last.y);ctx.lineTo(last.x+.01,last.y+.01);ctx.stroke()});
+canvas.addEventListener('pointermove',e=>{if(!drawing)return;e.preventDefault();const p=pos(e);ctx.lineTo(p.x,p.y);ctx.stroke();last=p});
+function stop(e){if(!drawing)return;if(e)e.preventDefault();drawing=false;last=null}canvas.addEventListener('pointerup',stop);canvas.addEventListener('pointercancel',stop);canvas.addEventListener('pointerleave',stop);
+document.getElementById('clear').addEventListener('click',()=>{setup();dirty=false;statusEl.textContent='';send('streamlit:setComponentValue',{value:null})});
+document.getElementById('save').addEventListener('click',()=>{if(!dirty){statusEl.style.color='#fca5a5';statusEl.textContent='Първо поставете подпис в полето.';return}statusEl.style.color='#86efac';statusEl.textContent='Подписът е запазен.';send('streamlit:setComponentValue',{value:canvas.toDataURL('image/png')})});
+window.addEventListener('message',e=>{if(e.data&&e.data.type==='streamlit:render'){send('streamlit:setFrameHeight',{height:335})}});setup();send('streamlit:componentReady',{apiVersion:1});send('streamlit:setFrameHeight',{height:335});
 </script></body></html>""", encoding="utf-8")
-    return components.declare_component("building_signature_pad", path=str(component_dir))
+    return components.declare_component("building_signature_pad_v2", path=str(component_dir))
 
 _signature_pad = _signature_component()
 
