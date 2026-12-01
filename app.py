@@ -36,10 +36,10 @@ section[data-testid="stSidebar"]{background:linear-gradient(180deg,#111827,#0b12
 div[data-testid="stMetric"]{position:relative;overflow:hidden;background:linear-gradient(145deg,rgba(25,38,61,.98),rgba(13,22,38,.98))!important;border:1px solid rgba(96,165,250,.18);border-radius:20px;padding:20px;min-height:120px;box-shadow:0 16px 38px rgba(0,0,0,.23)}div[data-testid="stMetric"]:before{content:"";position:absolute;left:0;top:0;right:0;height:3px;background:linear-gradient(90deg,#2563eb,#22d3ee)}[data-testid="stMetricLabel"] p{color:#9fb0c7!important;font-weight:650!important}[data-testid="stMetricValue"]{color:#f8fafc!important;font-size:1.9rem!important;font-weight:800!important}
 .stTabs [data-baseweb="tab-list"]{gap:7px;background:rgba(15,23,38,.75);border:1px solid var(--line);border-radius:15px;padding:6px;overflow-x:auto}.stTabs [data-baseweb="tab"]{height:42px;border-radius:10px;padding:0 14px;color:#aebdd0}.stTabs [aria-selected="true"]{color:white!important;background:linear-gradient(135deg,#2563eb,#0891b2)!important}.stTabs [data-baseweb="tab-highlight"]{display:none}
 div.stButton>button,div.stDownloadButton>button,a[data-testid="stLinkButton"]{color:#f8fafc!important;background:linear-gradient(135deg,#2563eb,#0891b2)!important;border:1px solid rgba(125,211,252,.24)!important;border-radius:12px!important;min-height:44px;font-weight:750!important;box-shadow:0 10px 24px rgba(37,99,235,.22)}div.stButton>button:hover{filter:brightness(1.1);transform:translateY(-1px)}section[data-testid="stSidebar"] div.stButton>button{background:rgba(255,255,255,.04)!important;box-shadow:none}
-[data-baseweb="input"]>div,[data-baseweb="select"]>div,[data-baseweb="textarea"]>div,[data-testid="stNumberInput"]>div>div,[data-testid="stDateInput"]>div>div{background:#111b2c!important;border-color:rgba(148,163,184,.2)!important;border-radius:12px!important;color:#f8fafc!important}input,textarea{color:#f8fafc!important;-webkit-text-fill-color:#f8fafc!important;caret-color:#ffffff!important;background-color:transparent!important;opacity:1!important}
+[data-baseweb="input"]>div,[data-baseweb="select"]>div,[data-baseweb="textarea"]>div,[data-testid="stNumberInput"]>div>div,[data-testid="stDateInput"]>div>div{background:transparent!important;background-color:transparent!important;border-color:rgba(148,163,184,.45)!important;border-radius:12px!important;color:#f8fafc!important;color-scheme:dark!important}
+  input,textarea,[data-baseweb="input"] input,[data-baseweb="textarea"] textarea{color:#f8fafc!important;-webkit-text-fill-color:#f8fafc!important;caret-color:#ffffff!important;background:transparent!important;background-color:transparent!important;opacity:1!important;color-scheme:dark!important;-webkit-appearance:none!important;appearance:none!important}
   input::placeholder,textarea::placeholder{color:#94a3b8!important;-webkit-text-fill-color:#94a3b8!important;opacity:1!important}
-  input:-webkit-autofill,input:-webkit-autofill:hover,input:-webkit-autofill:focus,input:-webkit-autofill:active{-webkit-text-fill-color:#f8fafc!important;caret-color:#ffffff!important;-webkit-box-shadow:0 0 0 1000px #111b2c inset!important;box-shadow:0 0 0 1000px #111b2c inset!important;transition:background-color 9999s ease-out 0s!important}
-  [data-baseweb="input"] input,[data-baseweb="textarea"] textarea{background-color:transparent!important;color:#f8fafc!important;-webkit-text-fill-color:#f8fafc!important}
+  input:-webkit-autofill,input:-webkit-autofill:hover,input:-webkit-autofill:focus,input:-webkit-autofill:active{-webkit-text-fill-color:#f8fafc!important;color:#f8fafc!important;caret-color:#ffffff!important;background-color:transparent!important;-webkit-background-clip:text!important;background-clip:text!important;-webkit-box-shadow:0 0 0 1000px transparent inset!important;box-shadow:0 0 0 1000px transparent inset!important;transition:background-color 9999s ease-out 0s!important}
   [role="listbox"]{background:#111b2c!important;color:white!important}
 [data-testid="stForm"]{background:linear-gradient(145deg,rgba(18,28,46,.94),rgba(11,18,31,.94));border:1px solid var(--line);border-radius:18px;padding:20px}[data-testid="stDataFrame"],[data-testid="stTable"]{border:1px solid var(--line);border-radius:16px;overflow:hidden}
 @media(max-width:768px){.block-container{padding:1rem .8rem 2rem}h1{font-size:2rem!important}[data-testid="stMetricValue"]{font-size:1.45rem!important}div[data-testid="stMetric"]{min-height:100px;padding:15px}}
@@ -2253,14 +2253,36 @@ def admin_panel(user):
     if admin_section == "Регистрации":
         regs=fetch_all("SELECT u.id,u.first_name,u.last_name,u.email,a.apartment_number FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id WHERE u.account_status='pending'")
         for x in regs:
-            c1,c2,c3=st.columns([4,1,1]); c1.write(f"**{x['first_name']} {x['last_name']}** · ап. {x['apartment_number']} · {x['email']}")
-            if c2.button("Одобри",key=f"ok{x['id']}"): execute("UPDATE users SET account_status='approved' WHERE id=%s",(x["id"],)); rerun()
-            if c3.button("Откажи",key=f"no{x['id']}"): execute("UPDATE users SET account_status='rejected' WHERE id=%s",(x["id"],)); rerun()
+            c1,c2,c3,c4=st.columns([4,1,1,1])
+            c1.write(f"**{x['first_name']} {x['last_name']}** · ап. {x['apartment_number']} · {x['email']}")
+            if c2.button("Одобри",key=f"ok{x['id']}"):
+                execute("UPDATE users SET account_status='approved' WHERE id=%s",(x["id"],)); rerun()
+            if c3.button("Откажи",key=f"no{x['id']}"):
+                execute("UPDATE users SET account_status='rejected' WHERE id=%s",(x["id"],)); rerun()
+            if c4.button("Изтрий",key=f"del{x['id']}",type="secondary"):
+                st.session_state[f"confirm_delete_registration_{x['id']}"] = True
+            if st.session_state.get(f"confirm_delete_registration_{x['id']}"):
+                st.warning(f"Потвърди изтриването на регистрацията на {x['first_name']} {x['last_name']}.")
+                d1,d2=st.columns(2)
+                if d1.button("Да, изтрий",key=f"confirmdel{x['id']}",type="primary"):
+                    execute("DELETE FROM users WHERE id=%s AND account_status='pending'",(x["id"],))
+                    st.session_state.pop(f"confirm_delete_registration_{x['id']}",None)
+                    rerun()
+                if d2.button("Отказ",key=f"canceldel{x['id']}"):
+                    st.session_state.pop(f"confirm_delete_registration_{x['id']}",None)
+                    rerun()
     if admin_section == "Роли":
-        users=fetch_all("SELECT id,first_name,last_name,email,role FROM users ORDER BY first_name,last_name")
+        users=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,u.role,a.apartment_number
+                         FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id
+                         ORDER BY a.apartment_number NULLS LAST,u.first_name,u.last_name""")
         for x in users:
-            c1,c2,c3=st.columns([4,2,1]); c1.write(f"**{x['first_name']} {x['last_name']}** · {x['email']}"); roles=["neighbor","cashier","manager"]; role=c2.selectbox("Роля",roles,index=roles.index(x["role"]) if x["role"] in roles else 0,key=f"role{x['id']}",label_visibility="collapsed")
-            if c3.button("Запази",key=f"rs{x['id']}"): execute("UPDATE users SET role=%s,account_status='approved' WHERE id=%s",(role,x["id"])); audit(user["id"],"change_role","user",x["id"],role); rerun()
+            c1,c2,c3=st.columns([4,2,1])
+            apartment_label = x.get("apartment_number") if x.get("apartment_number") is not None else "без апартамент"
+            c1.write(f"**{x['first_name']} {x['last_name']}** · ап. {apartment_label} · {x['email']}")
+            roles=["neighbor","cashier","manager"]
+            role=c2.selectbox("Роля",roles,index=roles.index(x["role"]) if x["role"] in roles else 0,key=f"role{x['id']}",label_visibility="collapsed")
+            if c3.button("Запази",key=f"rs{x['id']}"):
+                execute("UPDATE users SET role=%s,account_status='approved' WHERE id=%s",(role,x["id"])); audit(user["id"],"change_role","user",x["id"],role); rerun()
     if admin_section == "Плащания":
 
         st.subheader("Плащания")
