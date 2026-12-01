@@ -13,6 +13,7 @@ from PIL import Image
 from pywebpush import webpush, WebPushException
 from openpyxl import load_workbook
 import streamlit as st
+import streamlit.components.v1 as components
 
 from auth import hash_password, verify_password, login_user, logout_user, current_user
 from config import APP_NAME, CURRENCY
@@ -256,6 +257,9 @@ def initialize_database_schema():
     execute("ALTER TABLE poll_votes ADD COLUMN IF NOT EXISTS paper_signed BOOLEAN NOT NULL DEFAULT FALSE")
     execute("ALTER TABLE poll_votes ADD COLUMN IF NOT EXISTS paper_signed_at TIMESTAMPTZ")
     execute("ALTER TABLE poll_votes ADD COLUMN IF NOT EXISTS paper_signed_by BIGINT REFERENCES users(id)")
+    execute("ALTER TABLE poll_votes ADD COLUMN IF NOT EXISTS signature_data BYTEA")
+    execute("ALTER TABLE poll_votes ADD COLUMN IF NOT EXISTS signature_mime VARCHAR(50)")
+    execute("ALTER TABLE poll_votes ADD COLUMN IF NOT EXISTS signature_signed_at TIMESTAMPTZ")
     execute("CREATE INDEX IF NOT EXISTS idx_poll_votes_proof ON poll_votes(poll_id,proof_type,paper_signed)")
     execute("CREATE INDEX IF NOT EXISTS idx_polls_period ON polls(starts_at,ends_at)")
     execute("""CREATE TABLE IF NOT EXISTS app_notifications (
@@ -1508,6 +1512,29 @@ def documents_page():
                     st.download_button("Преглед / Изтегляне",bytes(row["file_data"]),row["file_name"],row["file_mime"] or "application/octet-stream",key=f"doc_download_{row['id']}")
 
 
+def _signature_component():
+    component_dir = Path("/tmp/building_manager_signature_component")
+    component_dir.mkdir(parents=True, exist_ok=True)
+    index_file = component_dir / "index.html"
+    if not index_file.exists():
+        index_file.write_text("""<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,user-scalable=no\"><style>
+body{margin:0;background:#111b2c;color:#f8fafc;font-family:Arial,sans-serif}.wrap{padding:10px}canvas{display:block;width:100%;height:220px;background:#fff;border:2px solid #60a5fa;border-radius:12px;touch-action:none;box-sizing:border-box}.hint{font-size:14px;color:#cbd5e1;margin:0 0 8px}.actions{display:flex;gap:8px;margin-top:10px}button{flex:1;min-height:44px;border:0;border-radius:10px;font-weight:700;font-size:15px}#clear{background:#334155;color:#fff}#save{background:linear-gradient(135deg,#2563eb,#0891b2);color:#fff}</style></head><body><div class=\"wrap\"><p class=\"hint\">Подпишете се с пръст или мишка в бялото поле.</p><canvas id=\"pad\"></canvas><div class=\"actions\"><button id=\"clear\">Изчисти</button><button id=\"save\">Запази подписа</button></div></div><script>
+const canvas=document.getElementById('pad'),ctx=canvas.getContext('2d');let drawing=false,dirty=false;
+function send(type,value){window.parent.postMessage(Object.assign({isStreamlitMessage:true,type:type},value||{}),'*')}
+function resize(){const r=canvas.getBoundingClientRect(),d=Math.max(window.devicePixelRatio||1,1);const old=dirty?canvas.toDataURL():null;canvas.width=r.width*d;canvas.height=220*d;ctx.setTransform(d,0,0,d,0,0);ctx.lineWidth=3;ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#111827';if(old){const i=new Image();i.onload=()=>ctx.drawImage(i,0,0,r.width,220);i.src=old}}
+function point(e){const r=canvas.getBoundingClientRect(),t=e.touches?e.touches[0]:e;return [t.clientX-r.left,t.clientY-r.top]}
+function start(e){e.preventDefault();drawing=true;dirty=true;const p=point(e);ctx.beginPath();ctx.moveTo(p[0],p[1])}function move(e){if(!drawing)return;e.preventDefault();const p=point(e);ctx.lineTo(p[0],p[1]);ctx.stroke()}function end(e){if(e)e.preventDefault();drawing=false}
+canvas.addEventListener('pointerdown',start);canvas.addEventListener('pointermove',move);window.addEventListener('pointerup',end);canvas.addEventListener('touchstart',start,{passive:false});canvas.addEventListener('touchmove',move,{passive:false});canvas.addEventListener('touchend',end,{passive:false});
+document.getElementById('clear').onclick=()=>{ctx.clearRect(0,0,canvas.width,canvas.height);dirty=false;send('streamlit:setComponentValue',{value:null})};document.getElementById('save').onclick=()=>{if(!dirty){alert('Моля, поставете подпис.');return}send('streamlit:setComponentValue',{value:canvas.toDataURL('image/png')})};
+window.addEventListener('message',e=>{if(e.data&&e.data.type==='streamlit:render'){send('streamlit:setFrameHeight',{height:310})}});resize();send('streamlit:componentReady',{apiVersion:1});send('streamlit:setFrameHeight',{height:310});
+</script></body></html>""", encoding="utf-8")
+    return components.declare_component("building_signature_pad", path=str(component_dir))
+
+_signature_pad = _signature_component()
+
+def signature_pad(key):
+    return _signature_pad(key=key, default=None)
+
 def voting_page(user):
     st.title("🗳️ Електронно гласуване")
     if not user.get("apartment_id"):
@@ -1537,7 +1564,8 @@ def voting_page(user):
                 )
 
             previous=fetch_one("""SELECT pv.option_id,pv.proof_type,pv.paper_signed,
-                (pv.video_data IS NOT NULL) AS has_video
+                (pv.video_data IS NOT NULL) AS has_video,
+                (pv.signature_data IS NOT NULL) AS has_signature
                 FROM poll_votes pv WHERE pv.poll_id=%s AND pv.apartment_id=%s""",
                 (poll["id"],user["apartment_id"]))
             options=fetch_all("SELECT * FROM poll_options WHERE poll_id=%s ORDER BY sort_order,id",(poll["id"],))
@@ -1545,14 +1573,14 @@ def voting_page(user):
 
             if previous:
                 chosen=next((o["option_text"] for o in options if o["id"]==previous["option_id"]),"")
-                proof = "🎥 Видео" if previous.get("has_video") else "✍️ Хартиен подпис" if previous.get("paper_signed") else "Очаква доказателство"
+                proof = "🎥 Видео" if previous.get("has_video") else "✍️ Електронен подпис" if previous.get("has_signature") else "✍️ Хартиен подпис" if previous.get("paper_signed") else "Очаква доказателство"
                 st.success(f"Апартаментът вече е гласувал: {chosen} · {proof}")
             elif options:
                 choice=st.radio("Изберете отговор",list(option_map),key=f"poll_choice_{poll['id']}")
                 st.markdown("**Потвърждение на гласа**")
                 proof_choice=st.radio(
                     "Изберете начин",
-                    ["Кратко видео", "Ще подпиша на хартия"],
+                    ["Кратко видео", "Ел. подпис", "Ще подпиша на хартия"],
                     horizontal=True,
                     key=f"poll_proof_{poll['id']}",
                 )
@@ -1568,6 +1596,23 @@ def voting_page(user):
                     )
                     if video:
                         st.video(video.getvalue())
+                elif proof_choice == "Ел. подпис":
+                    st.caption("Натиснете бутона, подпишете се с пръст или мишка и запазете подписа.")
+                    if st.button("✍️ Отвори поле за електронен подпис",key=f"open_signature_{poll['id']}"):
+                        st.session_state[f"show_signature_{poll['id']}"] = True
+                    if st.session_state.get(f"show_signature_{poll['id']}"):
+                        with st.container(border=True):
+                            st.markdown("**Електронен подпис**")
+                            signature_value = signature_pad(key=f"signature_pad_{poll['id']}")
+                            if signature_value and signature_value.startswith("data:image/png;base64,"):
+                                st.session_state[f"poll_signature_{poll['id']}"] = signature_value
+                                st.success("Подписът е запазен и ще бъде приложен към гласа.")
+                                st.image(base64.b64decode(signature_value.split(",",1)[1]),width=420)
+                            if st.button("Затвори полето",key=f"close_signature_{poll['id']}"):
+                                st.session_state[f"show_signature_{poll['id']}"] = False
+                                rerun()
+                    elif st.session_state.get(f"poll_signature_{poll['id']}"):
+                        st.success("Има запазен електронен подпис.")
                 else:
                     st.info("Гласът ще бъде записан, а домоуправителят ще отбележи подписа след подписване на хартиения списък.")
 
@@ -1580,14 +1625,22 @@ def voting_page(user):
                 if st.button("Потвърди и подай глас",key=f"poll_vote_{poll['id']}",type="primary",disabled=disabled):
                     try:
                         video_name=video_data=video_mime=None
+                        signature_data=signature_mime=None
                         proof_type="paper_pending"
                         if proof_choice == "Кратко видео":
                             video_name,video_data,video_mime=safe_vote_video(video)
                             proof_type="video"
+                        elif proof_choice == "Ел. подпис":
+                            signature_value=st.session_state.get(f"poll_signature_{poll['id']}","")
+                            signature_data=base64.b64decode(signature_value.split(",",1)[1])
+                            signature_mime="image/png"
+                            proof_type="electronic_signature"
                         vote = execute("""INSERT INTO poll_votes(
-                            poll_id,option_id,apartment_id,user_id,proof_type,video_name,video_data,video_mime
-                            ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                            (poll["id"],option_map[choice],user["apartment_id"],user["id"],proof_type,video_name,video_data,video_mime),True)
+                            poll_id,option_id,apartment_id,user_id,proof_type,video_name,video_data,video_mime,signature_data,signature_mime,signature_signed_at
+                            ) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,CASE WHEN %s IS NOT NULL THEN NOW() ELSE NULL END) RETURNING id""",
+                            (poll["id"],option_map[choice],user["apartment_id"],user["id"],proof_type,video_name,video_data,video_mime,signature_data,signature_mime,signature_data),True)
+                        st.session_state.pop(f"poll_signature_{poll['id']}",None)
+                        st.session_state.pop(f"show_signature_{poll['id']}",None)
                         apt_info = fetch_one("SELECT apartment_number FROM apartments WHERE id=%s",(user["apartment_id"],))
                         create_app_notification(
                             "admin", "vote", f"Нов глас от ап. {apt_info['apartment_number']}",
@@ -1737,13 +1790,15 @@ def admin_polls_tab(user):
                     pv.created_at AS "Дата и час",
                     CASE
                         WHEN pv.video_data IS NOT NULL THEN 'Видео'
+                        WHEN pv.signature_data IS NOT NULL THEN 'Електронен подпис'
                         WHEN pv.paper_signed = TRUE THEN 'Хартиен подпис'
                         WHEN pv.id IS NOT NULL THEN 'Очаква подпис'
                         ELSE ''
                     END AS "Подпис",
                     pv.id AS "_vote_id",
                     (pv.video_data IS NOT NULL) AS "_has_video",
-                    pv.paper_signed AS "_paper_signed"
+                    pv.paper_signed AS "_paper_signed",
+                    (pv.signature_data IS NOT NULL) AS "_has_signature"
                 FROM apartments a
                 LEFT JOIN poll_votes pv
                     ON pv.apartment_id = a.id
@@ -1772,6 +1827,14 @@ def admin_polls_tab(user):
                         video_row=fetch_one("SELECT video_data,video_mime,video_name FROM poll_votes WHERE id=%s",(vote_row["_vote_id"],))
                         if video_row and video_row.get("video_data"):
                             st.video(bytes(video_row["video_data"]),format=video_row.get("video_mime") or "video/mp4")
+                    elif vote_row.get("_has_signature"):
+                        signature_row=fetch_one("SELECT signature_data,signature_mime,signature_signed_at FROM poll_votes WHERE id=%s",(vote_row["_vote_id"],))
+                        if signature_row and signature_row.get("signature_data"):
+                            st.success("Електронният подпис е приложен към гласа.")
+                            st.image(bytes(signature_row["signature_data"]),caption="Електронен подпис",width=520)
+                            if signature_row.get("signature_signed_at"):
+                                st.caption(f"Подписан на: {signature_row['signature_signed_at']:%d.%m.%Y %H:%M}")
+                            st.download_button("Изтегли подписа",bytes(signature_row["signature_data"]),f"signature_vote_{vote_row['_vote_id']}.png",signature_row.get("signature_mime") or "image/png",key=f"download_signature_{vote_row['_vote_id']}")
                     elif vote_row.get("_paper_signed"):
                         st.success("Хартиеният подпис е отбелязан като получен.")
                     else:
@@ -1788,7 +1851,7 @@ def admin_polls_tab(user):
 
             if not vote_df.empty:
                 vote_df = vote_df.drop(
-                    columns=["_vote_id", "_has_video", "_paper_signed"],
+                    columns=["_vote_id", "_has_video", "_paper_signed", "_has_signature"],
                     errors="ignore",
                 )
             if not vote_df.empty and "Дата и час" in vote_df.columns:
