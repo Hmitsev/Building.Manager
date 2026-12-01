@@ -1,5 +1,8 @@
 import io
 import os
+import json
+import base64
+import hashlib
 from datetime import date, datetime, time
 from decimal import Decimal
 from urllib.parse import quote
@@ -7,6 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 from PIL import Image
+from pywebpush import webpush, WebPushException
 from openpyxl import load_workbook
 import streamlit as st
 
@@ -14,6 +18,9 @@ from auth import hash_password, verify_password, login_user, logout_user, curren
 from config import APP_NAME, CURRENCY
 from database import init_db, fetch_all, fetch_one, execute
 from services import MONTHS, create_year_obligations, obligation_rows, create_payment, audit
+VAPID_PUBLIC_KEY = os.getenv("VAPID_PUBLIC_KEY", "").strip().strip('"').strip("'")
+VAPID_PRIVATE_KEY = os.getenv("VAPID_PRIVATE_KEY", "").strip().strip('"').strip("'")
+VAPID_SUBJECT = os.getenv("VAPID_SUBJECT", "mailto:hmitsevapps@gmail.com").strip()
 
 st.set_page_config(page_title=APP_NAME, page_icon="🏢", layout="wide", initial_sidebar_state="expanded")
 
@@ -239,6 +246,23 @@ def initialize_database_schema():
         PRIMARY KEY(notification_id,user_id)
     )""")
     execute("CREATE INDEX IF NOT EXISTS idx_app_notifications_audience ON app_notifications(audience,created_at DESC)")
+    execute("""CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id BIGSERIAL PRIMARY KEY,
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL UNIQUE,
+        p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        user_agent TEXT,
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+    execute("CREATE INDEX IF NOT EXISTS idx_building_push_user ON push_subscriptions(user_id,active)")
+    execute("""CREATE TABLE IF NOT EXISTS push_config_state (
+        id SMALLINT PRIMARY KEY DEFAULT 1,
+        public_key_fingerprint TEXT NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
     return True
 
 
@@ -250,12 +274,66 @@ except Exception as exc:
 
 
 def create_app_notification(audience, notification_type, title, message, target_page, source_id=None, created_by=None):
-    return execute("""
+    notification = execute("""
         INSERT INTO app_notifications(
             audience,notification_type,title,message,target_page,source_id,created_by
         ) VALUES(%s,%s,%s,%s,%s,%s,%s)
         RETURNING id
     """, (audience,notification_type,title,message,target_page,source_id,created_by), True)
+    send_audience_push(audience, title, message or "")
+    return notification
+def browser_push_ready():
+    return bool(VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY and VAPID_SUBJECT)
+def vapid_private_key_shape_ok():
+    try:
+        padding = "=" * ((4 - len(VAPID_PRIVATE_KEY) % 4) % 4)
+        return len(base64.urlsafe_b64decode(VAPID_PRIVATE_KEY + padding)) == 32
+    except Exception:
+        return False
+def deactivate_subscriptions_from_old_vapid_key():
+    if not browser_push_ready(): return
+    fingerprint = hashlib.sha256(VAPID_PUBLIC_KEY.encode("utf-8")).hexdigest()
+    old = fetch_one("SELECT public_key_fingerprint FROM push_config_state WHERE id=1")
+    if old and old.get("public_key_fingerprint") != fingerprint:
+        execute("UPDATE push_subscriptions SET active=FALSE,updated_at=NOW() WHERE active")
+    execute("""INSERT INTO push_config_state(id,public_key_fingerprint,updated_at) VALUES(1,%s,NOW())
+        ON CONFLICT(id) DO UPDATE SET public_key_fingerprint=EXCLUDED.public_key_fingerprint,updated_at=NOW()""", (fingerprint,))
+def save_push_subscription(user_id, subscription, user_agent=None):
+    if not isinstance(subscription, dict): return False
+    keys = subscription.get("keys") or {}
+    if not subscription.get("endpoint") or not keys.get("p256dh") or not keys.get("auth"): return False
+    execute("""INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth,user_agent,active,updated_at)
+        VALUES(%s,%s,%s,%s,%s,TRUE,NOW())
+        ON CONFLICT(endpoint) DO UPDATE SET user_id=EXCLUDED.user_id,p256dh=EXCLUDED.p256dh,
+        auth=EXCLUDED.auth,user_agent=EXCLUDED.user_agent,active=TRUE,updated_at=NOW()""",
+        (user_id,subscription["endpoint"],keys["p256dh"],keys["auth"],user_agent))
+    return True
+def send_browser_push(user_id, title, body=""):
+    if not browser_push_ready() or not user_id or not vapid_private_key_shape_ok(): return 0
+    rows = fetch_all("SELECT id,endpoint,p256dh,auth FROM push_subscriptions WHERE user_id=%s AND active", (user_id,))
+    payload = json.dumps({"title":title,"body":body or "Имате ново известие от Building.Manager.","url":"/"}, ensure_ascii=False)
+    sent = 0
+    for row in rows:
+        try:
+            webpush(subscription_info={"endpoint":row["endpoint"],"keys":{"p256dh":row["p256dh"],"auth":row["auth"]}},
+                data=payload,vapid_private_key=VAPID_PRIVATE_KEY,vapid_claims={"sub":VAPID_SUBJECT},ttl=300)
+            sent += 1
+        except WebPushException as exc:
+            response = getattr(exc,"response",None)
+            if getattr(response,"status_code",None) in (404,410):
+                execute("UPDATE push_subscriptions SET active=FALSE,updated_at=NOW() WHERE id=%s", (row["id"],))
+        except Exception:
+            pass
+    return sent
+def push_users_for_audience(audience):
+    if audience == "admin":
+        return fetch_all("SELECT id FROM users WHERE role='manager' AND account_status='approved'")
+    return fetch_all("SELECT id FROM users WHERE role='neighbor' AND account_status='approved'")
+def send_audience_push(audience, title, message=""):
+    total = 0
+    for target in push_users_for_audience(audience):
+        total += send_browser_push(target["id"], title, message or "Ново известие в Building.Manager.")
+    return total
 
 
 def notification_bell(user, audience):
@@ -2310,10 +2388,66 @@ def admin_panel(user):
     if admin_section == "Гласувания": admin_polls_tab(user)
     if admin_section == "Паркоместа": parking_page()
 
+PUSH_COMPONENT = st.components.v2.component(
+    "building_manager_push_auto_v1",
+    html="""
+    <div id="push-overlay" class="push-overlay" hidden><div class="push-dialog">
+      <div class="push-icon">🏢</div><h3>Известия от Building.Manager</h3>
+      <p>Разрешете известията, за да получавате веднага нови обяви, гласувания, технически сигнали и регистрации.</p>
+      <button type="button" id="push-allow">🔔 Разреши известията</button>
+      <button type="button" id="push-later" class="secondary">По-късно</button>
+      <div id="push-status" aria-live="polite"></div>
+    </div></div>
+    """,
+    css="""
+    .push-overlay{position:fixed;inset:0;z-index:999999;background:rgba(0,0,0,.76);display:flex;align-items:center;justify-content:center;padding:18px}
+    .push-overlay[hidden]{display:none!important}.push-dialog{width:min(430px,94vw);background:linear-gradient(145deg,#07101f,#10243c);border:1px solid #38bdf8;border-radius:22px;padding:24px;text-align:center;box-shadow:0 24px 70px rgba(0,0,0,.65)}
+    .push-dialog h3{color:#fff;margin:8px 0 12px}.push-dialog p{color:#dbeafe;line-height:1.5}.push-icon{font-size:52px}
+    .push-dialog button{width:100%;min-height:46px;margin-top:10px;border-radius:12px;border:1px solid #7dd3fc;font-weight:800;cursor:pointer;background:linear-gradient(135deg,#2563eb,#0891b2);color:#fff}
+    .push-dialog button.secondary{background:transparent;border-color:#475569;color:#cbd5e1}.push-dialog button:disabled{opacity:.55;cursor:wait}#push-status{margin-top:12px;color:#fff;font-size:.88rem}
+    """,
+    js="""
+    export default function(component){
+      const {parentElement,data,setStateValue,setTriggerValue}=component;
+      const overlay=parentElement.querySelector('#push-overlay'),allow=parentElement.querySelector('#push-allow'),later=parentElement.querySelector('#push-later'),status=parentElement.querySelector('#push-status');
+      const standalone=window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone===true;
+      const timeout=(promise,ms,label)=>Promise.race([promise,new Promise((_,reject)=>setTimeout(()=>reject(new Error(label+' не отговори.')),ms))]);
+      const decodeKey=(value)=>{const padding='='.repeat((4-value.length%4)%4);const raw=atob((value+padding).replace(/-/g,'+').replace(/_/g,'/'));return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)));};
+      const save=(sub)=>{setStateValue('subscription',JSON.stringify(sub.toJSON()));setStateValue('userAgent',navigator.userAgent);setTriggerValue('saveRequest',Date.now());};
+      const register=async()=>{const reg=await timeout(navigator.serviceWorker.register('/app/static/service-worker.js',{scope:'/app/static/',updateViaCache:'none'}),10000,'Service Worker');let sub=await timeout(reg.pushManager.getSubscription(),5000,'Push абонаментът');if(!sub)sub=await timeout(reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:decodeKey(data.publicKey)}),15000,'Новият Push абонамент');save(sub);};
+      const boot=async()=>{if(!('serviceWorker' in navigator)||!('PushManager' in window))return;const reg=await navigator.serviceWorker.getRegistration('/app/static/');const sub=reg?await reg.pushManager.getSubscription():null;if(sub){save(sub);return;}if(standalone&&Notification.permission!=='denied')overlay.hidden=false;};
+      allow.onclick=async()=>{allow.disabled=true;later.disabled=true;try{status.textContent='Активиране...';const permission=await Notification.requestPermission();if(permission!=='granted')throw new Error('Разрешението не е дадено.');await register();status.textContent='✅ Известията са активирани.';setTimeout(()=>overlay.hidden=true,900);}catch(err){status.textContent='Грешка: '+(err?.message||String(err));allow.disabled=false;later.disabled=false;}};
+      later.onclick=()=>overlay.hidden=true;boot().catch(()=>{});
+    }
+    """,
+)
+def render_push_opt_in(user):
+    if not browser_push_ready(): return
+    key=f"building_push_auto_{user['id']}"
+    result=PUSH_COMPONENT(data={"publicKey":VAPID_PUBLIC_KEY},default={"subscription":"","userAgent":"","saveRequest":None},key=key,
+        on_subscription_change=lambda:None,on_userAgent_change=lambda:None,on_saveRequest_change=lambda:None,height=0)
+    state=st.session_state.get(key,{}) or {}
+    raw=getattr(result,"subscription","") or state.get("subscription") or ""
+    user_agent=getattr(result,"userAgent","") or state.get("userAgent") or None
+    if not raw: return
+    try:
+        subscription=json.loads(raw); endpoint=subscription.get("endpoint","")
+        if not endpoint: return
+        fingerprint=hashlib.sha256(endpoint.encode()).hexdigest(); state_key=f"saved_building_push_{user['id']}"
+        existing=fetch_one("SELECT id FROM push_subscriptions WHERE user_id=%s AND endpoint=%s AND active",(user["id"],endpoint))
+        if not existing or st.session_state.get(state_key)!=fingerprint:
+            if save_push_subscription(user["id"],subscription,user_agent): st.session_state[state_key]=fingerprint
+    except Exception:
+        pass
+try:
+    deactivate_subscriptions_from_old_vapid_key()
+except Exception:
+    pass
 user=current_user()
 if not user:
     login_page()
     st.stop()
+render_push_opt_in(user)
 
 if user["role"] == "neighbor":
     if "neighbor_page" not in st.session_state:
