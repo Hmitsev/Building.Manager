@@ -42,6 +42,17 @@ input,textarea,[data-baseweb="input"] input,[data-baseweb="textarea"] textarea{c
 input::placeholder,textarea::placeholder{color:#94a3b8!important;-webkit-text-fill-color:#94a3b8!important;opacity:1!important}
 input:-webkit-autofill,input:-webkit-autofill:hover,input:-webkit-autofill:focus,input:-webkit-autofill:active{-webkit-text-fill-color:#f8fafc!important;color:#f8fafc!important;caret-color:#ffffff!important;-webkit-box-shadow:0 0 0 1000px #0e0f13 inset!important;box-shadow:0 0 0 1000px #0e0f13 inset!important;transition:background-color 9999s ease-out 0s!important}
   [role="listbox"]{background:#111b2c!important;color:white!important}
+/* Light-mode compatibility inside the authenticated application */
+[data-testid="stAppViewContainer"],[data-testid="stMain"],.stMain{background-color:#09111f!important;color:#f8fafc!important}
+[data-testid="stHeader"]{background:#09111f!important}
+[data-testid="stFileUploaderDropzone"]{background:#0e0f13!important;border:1px dashed rgba(148,163,184,.38)!important;color:#f8fafc!important}
+[data-testid="stFileUploaderDropzone"] *{color:#e2e8f0!important}
+[data-testid="stFileUploaderDropzone"] button{background:#172033!important;color:#f8fafc!important;border-color:rgba(148,163,184,.32)!important}
+button:disabled,button[disabled],[data-testid="stFormSubmitButton"] button:disabled{background:#172033!important;color:#94a3b8!important;-webkit-text-fill-color:#94a3b8!important;border-color:rgba(148,163,184,.25)!important;opacity:1!important}
+[data-testid="stAlert"]{background:#172033!important;color:#f8fafc!important;border:1px solid rgba(148,163,184,.28)!important}
+[data-testid="stAlert"] *{color:#f8fafc!important}
+[data-baseweb="popover"],[data-baseweb="menu"]{background:#111b2c!important;color:#f8fafc!important}
+[data-baseweb="select"] svg{color:#e2e8f0!important;fill:#e2e8f0!important}
 [data-testid="stForm"]{background:linear-gradient(145deg,rgba(18,28,46,.94),rgba(11,18,31,.94));border:1px solid var(--line);border-radius:18px;padding:20px}[data-testid="stDataFrame"],[data-testid="stTable"]{border:1px solid var(--line);border-radius:16px;overflow:hidden}
 @media(max-width:768px){.block-container{padding:1rem .8rem 2rem}h1{font-size:2rem!important}[data-testid="stMetricValue"]{font-size:1.45rem!important}div[data-testid="stMetric"]{min-height:100px;padding:15px}}
 
@@ -2266,6 +2277,8 @@ def admin_panel(user):
                 st.warning(f"Потвърди изтриването на регистрацията на {x['first_name']} {x['last_name']}.")
                 d1,d2=st.columns(2)
                 if d1.button("Да, изтрий",key=f"confirmdel{x['id']}",type="primary"):
+                    # Запазваме известията, но премахваме връзката към изтриваната чакаща регистрация.
+                    execute("UPDATE app_notifications SET created_by=NULL WHERE created_by=%s",(x["id"],))
                     execute("DELETE FROM users WHERE id=%s AND account_status='pending'",(x["id"],))
                     st.session_state.pop(f"confirm_delete_registration_{x['id']}",None)
                     rerun()
@@ -2273,13 +2286,43 @@ def admin_panel(user):
                     st.session_state.pop(f"confirm_delete_registration_{x['id']}",None)
                     rerun()
     if admin_section == "Роли":
-        users=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,u.role,a.apartment_number
+        users=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,u.phone,u.role,u.account_status,a.apartment_number
                          FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id
                          ORDER BY a.apartment_number NULLS LAST,u.first_name,u.last_name""")
+
+        export_rows=[]
+        for x in users:
+            export_rows.append({
+                "Апартамент": x.get("apartment_number") or "",
+                "Име": x.get("first_name") or "",
+                "Фамилия": x.get("last_name") or "",
+                "Телефон": x.get("phone") or "",
+                "Имейл": x.get("email") or "",
+                "Роля": x.get("role") or "",
+                "Статус": x.get("account_status") or "",
+            })
+        export_buffer=io.BytesIO()
+        export_df=pd.DataFrame(export_rows,columns=["Апартамент","Име","Фамилия","Телефон","Имейл","Роля","Статус"])
+        with pd.ExcelWriter(export_buffer,engine="openpyxl") as writer:
+            export_df.to_excel(writer,index=False,sheet_name="Регистрации")
+            ws=writer.book["Регистрации"]
+            ws.freeze_panes="A2"
+            ws.auto_filter.ref=ws.dimensions
+            widths={"A":14,"B":20,"C":20,"D":18,"E":32,"F":16,"G":16}
+            for col,width in widths.items(): ws.column_dimensions[col].width=width
+        st.download_button(
+            "Изтегли регистрациите в Excel",
+            data=export_buffer.getvalue(),
+            file_name="Building_Manager_Registrations.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            key="download_roles_excel",
+        )
+
         for x in users:
             c1,c2,c3=st.columns([4,2,1])
             apartment_label = x.get("apartment_number") if x.get("apartment_number") is not None else "без апартамент"
-            c1.write(f"**{x['first_name']} {x['last_name']}** · ап. {apartment_label} · {x['email']}")
+            phone_label = x.get("phone") or "без телефон"
+            c1.write(f"**{x['first_name']} {x['last_name']}** · ап. {apartment_label} · тел. {phone_label} · {x['email']}")
             roles=["neighbor","cashier","manager"]
             role=c2.selectbox("Роля",roles,index=roles.index(x["role"]) if x["role"] in roles else 0,key=f"role{x['id']}",label_visibility="collapsed")
             if c3.button("Запази",key=f"rs{x['id']}"):
