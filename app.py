@@ -1490,7 +1490,7 @@ def documents_page():
 
 
 def _signature_component():
-    component_dir = Path("/tmp/building_manager_signature_component_v2")
+    component_dir = Path("/tmp/building_manager_signature_component_v3")
     component_dir.mkdir(parents=True, exist_ok=True)
     index_file = component_dir / "index.html"
     # Always refresh the component source on server start/deploy, avoiding a stale /tmp copy.
@@ -1500,14 +1500,24 @@ const canvas=document.getElementById('pad'),ctx=canvas.getContext('2d'),statusEl
 function send(type,payload){window.parent.postMessage(Object.assign({isStreamlitMessage:true,type:type},payload||{}),'*')}
 function setup(){let rect=canvas.getBoundingClientRect();let ratio=Math.max(window.devicePixelRatio||1,1);canvas.width=Math.max(1,Math.round(rect.width*ratio));canvas.height=Math.round(220*ratio);ctx.setTransform(ratio,0,0,ratio,0,0);ctx.lineWidth=4;ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#000000';ctx.fillStyle='#ffffff';ctx.fillRect(0,0,rect.width,220)}
 function pos(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}}
-canvas.addEventListener('pointerdown',e=>{e.preventDefault();canvas.setPointerCapture(e.pointerId);drawing=true;dirty=true;last=pos(e);ctx.beginPath();ctx.moveTo(last.x,last.y);ctx.lineTo(last.x+.01,last.y+.01);ctx.stroke()});
-canvas.addEventListener('pointermove',e=>{if(!drawing)return;e.preventDefault();const p=pos(e);ctx.lineTo(p.x,p.y);ctx.stroke();last=p});
-function stop(e){if(!drawing)return;if(e)e.preventDefault();drawing=false;last=null}canvas.addEventListener('pointerup',stop);canvas.addEventListener('pointercancel',stop);canvas.addEventListener('pointerleave',stop);
+function beginAt(x,y){drawing=true;dirty=true;last={x:x,y:y};ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+.1,y+.1);ctx.stroke();statusEl.textContent=''}
+function drawAt(x,y){if(!drawing)return;ctx.lineTo(x,y);ctx.stroke();last={x:x,y:y}}
+function stop(){drawing=false;last=null}
+// Mouse support for desktop browsers.
+canvas.addEventListener('mousedown',e=>{e.preventDefault();const p=pos(e);beginAt(p.x,p.y)});
+canvas.addEventListener('mousemove',e=>{if(!drawing)return;e.preventDefault();const p=pos(e);drawAt(p.x,p.y)});
+window.addEventListener('mouseup',stop);
+// Dedicated touch support for iPhone, Android and older WebView versions.
+function touchPos(e){const r=canvas.getBoundingClientRect(),t=e.touches[0]||e.changedTouches[0];return {x:t.clientX-r.left,y:t.clientY-r.top}}
+canvas.addEventListener('touchstart',e=>{e.preventDefault();const p=touchPos(e);beginAt(p.x,p.y)},{passive:false});
+canvas.addEventListener('touchmove',e=>{e.preventDefault();const p=touchPos(e);drawAt(p.x,p.y)},{passive:false});
+canvas.addEventListener('touchend',e=>{e.preventDefault();stop()},{passive:false});
+canvas.addEventListener('touchcancel',e=>{e.preventDefault();stop()},{passive:false});
 document.getElementById('clear').addEventListener('click',()=>{setup();dirty=false;statusEl.textContent='';send('streamlit:setComponentValue',{value:null})});
 document.getElementById('save').addEventListener('click',()=>{if(!dirty){statusEl.style.color='#fca5a5';statusEl.textContent='Първо поставете подпис в полето.';return}statusEl.style.color='#86efac';statusEl.textContent='Подписът е запазен.';send('streamlit:setComponentValue',{value:canvas.toDataURL('image/png')})});
 window.addEventListener('message',e=>{if(e.data&&e.data.type==='streamlit:render'){send('streamlit:setFrameHeight',{height:335})}});setup();send('streamlit:componentReady',{apiVersion:1});send('streamlit:setFrameHeight',{height:335});
 </script></body></html>""", encoding="utf-8")
-    return components.declare_component("building_signature_pad_v2", path=str(component_dir))
+    return components.declare_component("building_signature_pad_v3", path=str(component_dir))
 
 _signature_pad = _signature_component()
 
