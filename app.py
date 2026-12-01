@@ -1490,7 +1490,7 @@ def documents_page():
 
 
 def _signature_component():
-    component_dir = Path("/tmp/building_manager_signature_component_v3")
+    component_dir = Path("/tmp/building_manager_signature_component_v4")
     component_dir.mkdir(parents=True, exist_ok=True)
     index_file = component_dir / "index.html"
     # Always refresh the component source on server start/deploy, avoiding a stale /tmp copy.
@@ -1515,9 +1515,23 @@ canvas.addEventListener('touchend',e=>{e.preventDefault();stop()},{passive:false
 canvas.addEventListener('touchcancel',e=>{e.preventDefault();stop()},{passive:false});
 document.getElementById('clear').addEventListener('click',()=>{setup();dirty=false;statusEl.textContent='';send('streamlit:setComponentValue',{value:null})});
 document.getElementById('save').addEventListener('click',()=>{if(!dirty){statusEl.style.color='#fca5a5';statusEl.textContent='Първо поставете подпис в полето.';return}statusEl.style.color='#86efac';statusEl.textContent='Подписът е запазен.';send('streamlit:setComponentValue',{value:canvas.toDataURL('image/png')})});
-window.addEventListener('message',e=>{if(e.data&&e.data.type==='streamlit:render'){send('streamlit:setFrameHeight',{height:335})}});setup();send('streamlit:componentReady',{apiVersion:1});send('streamlit:setFrameHeight',{height:335});
+let initialized=false;
+function initializePad(){
+  const width=canvas.getBoundingClientRect().width;
+  if(width<20){requestAnimationFrame(initializePad);return}
+  setup();initialized=true;
+}
+window.addEventListener('message',e=>{
+  if(e.data&&e.data.type==='streamlit:render'){
+    send('streamlit:setFrameHeight',{height:335});
+    if(!initialized)requestAnimationFrame(initializePad);
+  }
+});
+window.addEventListener('load',()=>requestAnimationFrame(initializePad));
+if(window.ResizeObserver){new ResizeObserver(()=>{if(!initialized)requestAnimationFrame(initializePad)}).observe(canvas)}
+send('streamlit:componentReady',{apiVersion:1});send('streamlit:setFrameHeight',{height:335});requestAnimationFrame(initializePad);
 </script></body></html>""", encoding="utf-8")
-    return components.declare_component("building_signature_pad_v3", path=str(component_dir))
+    return components.declare_component("building_signature_pad_v4", path=str(component_dir))
 
 _signature_pad = _signature_component()
 
@@ -1594,12 +1608,17 @@ def voting_page(user):
                             st.markdown("**Електронен подпис**")
                             signature_value = signature_pad(key=f"signature_pad_{poll['id']}")
                             if signature_value and signature_value.startswith("data:image/png;base64,"):
-                                st.session_state[f"poll_signature_{poll['id']}"] = signature_value
+                                signature_key=f"poll_signature_{poll['id']}"
+                                if st.session_state.get(signature_key) != signature_value:
+                                    st.session_state[signature_key] = signature_value
+                                    st.session_state[f"show_signature_{poll['id']}"] = False
+                                    st.toast("Вие потвърдихте електронния подпис.",icon="✅")
+                                    rerun()
                             if st.button("Затвори полето",key=f"close_signature_{poll['id']}"):
                                 st.session_state[f"show_signature_{poll['id']}"] = False
                                 rerun()
                     elif st.session_state.get(f"poll_signature_{poll['id']}"):
-                        st.success("Има запазен електронен подпис.")
+                        st.success("✅ Вие потвърдихте електронния подпис.")
                 else:
                     st.info("Гласът ще бъде записан, а домоуправителят ще отбележи подписа след подписване на хартиения списък.")
 
