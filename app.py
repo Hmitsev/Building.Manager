@@ -1498,7 +1498,7 @@ def _signature_component():
 *{box-sizing:border-box}html,body{margin:0;background:#111b2c;color:#f8fafc;font-family:Arial,sans-serif}.wrap{padding:10px}.hint{font-size:14px;color:#cbd5e1;margin:0 0 8px}.padwrap{background:#fff;border:2px solid #60a5fa;border-radius:12px;overflow:hidden}canvas{display:block;width:100%;height:220px;background:#fff;touch-action:none}.actions{display:flex;gap:8px;margin-top:10px}button{flex:1;min-height:44px;border:0;border-radius:10px;font-weight:700;font-size:15px;touch-action:manipulation}#clear{background:#334155;color:#fff}#save{background:linear-gradient(135deg,#2563eb,#0891b2);color:#fff}.status{height:22px;margin-top:7px;color:#86efac;font-size:13px}</style></head><body><div class="wrap"><p class="hint">Подпишете се с пръст или мишка в бялото поле.</p><div class="padwrap"><canvas id="pad"></canvas></div><div class="actions"><button type="button" id="clear">Изчисти</button><button type="button" id="save">Запази подписа</button></div><div id="status" class="status"></div></div><script>
 const canvas=document.getElementById('pad'),ctx=canvas.getContext('2d'),statusEl=document.getElementById('status');let drawing=false,dirty=false,last=null;
 function send(type,payload){window.parent.postMessage(Object.assign({isStreamlitMessage:true,type:type},payload||{}),'*')}
-function setup(){let rect=canvas.getBoundingClientRect();let ratio=Math.max(window.devicePixelRatio||1,1);canvas.width=Math.max(1,Math.round(rect.width*ratio));canvas.height=Math.round(220*ratio);ctx.setTransform(ratio,0,0,ratio,0,0);ctx.lineWidth=3;ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#111827';ctx.fillStyle='#fff';ctx.fillRect(0,0,rect.width,220)}
+function setup(){let rect=canvas.getBoundingClientRect();let ratio=Math.max(window.devicePixelRatio||1,1);canvas.width=Math.max(1,Math.round(rect.width*ratio));canvas.height=Math.round(220*ratio);ctx.setTransform(ratio,0,0,ratio,0,0);ctx.lineWidth=4;ctx.lineCap='round';ctx.lineJoin='round';ctx.strokeStyle='#000000';ctx.fillStyle='#ffffff';ctx.fillRect(0,0,rect.width,220)}
 function pos(e){const r=canvas.getBoundingClientRect();return {x:e.clientX-r.left,y:e.clientY-r.top}}
 canvas.addEventListener('pointerdown',e=>{e.preventDefault();canvas.setPointerCapture(e.pointerId);drawing=true;dirty=true;last=pos(e);ctx.beginPath();ctx.moveTo(last.x,last.y);ctx.lineTo(last.x+.01,last.y+.01);ctx.stroke()});
 canvas.addEventListener('pointermove',e=>{if(!drawing)return;e.preventDefault();const p=pos(e);ctx.lineTo(p.x,p.y);ctx.stroke();last=p});
@@ -1585,8 +1585,6 @@ def voting_page(user):
                             signature_value = signature_pad(key=f"signature_pad_{poll['id']}")
                             if signature_value and signature_value.startswith("data:image/png;base64,"):
                                 st.session_state[f"poll_signature_{poll['id']}"] = signature_value
-                                st.success("Подписът е запазен и ще бъде приложен към гласа.")
-                                st.image(base64.b64decode(signature_value.split(",",1)[1]),width=420)
                             if st.button("Затвори полето",key=f"close_signature_{poll['id']}"):
                                 st.session_state[f"show_signature_{poll['id']}"] = False
                                 rerun()
@@ -1810,7 +1808,7 @@ def admin_polls_tab(user):
                         signature_row=fetch_one("SELECT signature_data,signature_mime,signature_signed_at FROM poll_votes WHERE id=%s",(vote_row["_vote_id"],))
                         if signature_row and signature_row.get("signature_data"):
                             st.success("Електронният подпис е приложен към гласа.")
-                            st.image(bytes(signature_row["signature_data"]),caption="Електронен подпис",width=520)
+                            st.image(bytes(signature_row["signature_data"]),caption="Електронен подпис",width=360)
                             if signature_row.get("signature_signed_at"):
                                 st.caption(f"Подписан на: {signature_row['signature_signed_at']:%d.%m.%Y %H:%M}")
                             st.download_button("Изтегли подписа",bytes(signature_row["signature_data"]),f"signature_vote_{vote_row['_vote_id']}.png",signature_row.get("signature_mime") or "image/png",key=f"download_signature_{vote_row['_vote_id']}")
