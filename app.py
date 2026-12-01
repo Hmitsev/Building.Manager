@@ -150,6 +150,20 @@ button:disabled,button[disabled],[data-testid="stFormSubmitButton"] button:disab
     }
 }
 
+
+/* Final forced dark-theme compatibility for OS/browser light mode */
+html,body,[data-testid="stAppViewContainer"],[data-testid="stMain"],.stMain,.stApp{background:#09111f!important;color:#f8fafc!important;color-scheme:dark!important}
+[data-testid="stHeader"],header[data-testid="stHeader"]{background:#09111f!important;color-scheme:dark!important}
+[data-baseweb="popover"]>div,[data-baseweb="menu"],[role="listbox"],[role="option"]{background:#111b2c!important;background-color:#111b2c!important;color:#f8fafc!important;color-scheme:dark!important}
+[role="option"] *{color:#f8fafc!important;-webkit-text-fill-color:#f8fafc!important}
+[role="option"]:hover,[role="option"][aria-selected="true"]{background:#253247!important;background-color:#253247!important}
+[data-baseweb="select"]>div,[data-baseweb="select"] input{background:#0e0f13!important;background-color:#0e0f13!important;color:#f8fafc!important;-webkit-text-fill-color:#f8fafc!important;color-scheme:dark!important}
+[data-baseweb="select"] svg,[data-baseweb="select"] div[role="button"]{color:#f8fafc!important;fill:#f8fafc!important;background-color:transparent!important}
+[data-testid="stPopover"]>div>button,[data-testid="stPopover"] button{background:#172033!important;background-color:#172033!important;color:#f8fafc!important;border-color:#64748b!important;color-scheme:dark!important}
+[data-testid="stPopoverBody"],[data-testid="stPopoverBody"]>div,[data-testid="stPopoverBody"] section{background:#111b2c!important;background-color:#111b2c!important;color:#f8fafc!important;color-scheme:dark!important}
+[data-testid="stPopoverBody"] *{color:#f8fafc!important}
+[data-testid="stPopoverBody"] a{color:#60a5fa!important}
+[data-testid="stFileUploaderDropzone"],button:disabled,button[disabled],[data-testid="stFormSubmitButton"] button:disabled{background:#172033!important;background-color:#172033!important;color:#cbd5e1!important;-webkit-text-fill-color:#cbd5e1!important;color-scheme:dark!important}
 </style>
 """, unsafe_allow_html=True)
 
@@ -262,6 +276,9 @@ def initialize_database_schema():
         PRIMARY KEY(notification_id,user_id)
     )""")
     execute("CREATE INDEX IF NOT EXISTS idx_app_notifications_audience ON app_notifications(audience,created_at DESC)")
+    # 30-day retention: notification/message history and announcements are removed automatically.
+    execute("DELETE FROM app_notifications WHERE created_at < NOW() - INTERVAL '30 days'")
+    execute("DELETE FROM announcements WHERE created_at < NOW() - INTERVAL '30 days'")
     execute("""CREATE TABLE IF NOT EXISTS push_subscriptions (
         id BIGSERIAL PRIMARY KEY,
         user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
