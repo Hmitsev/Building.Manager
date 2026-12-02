@@ -482,7 +482,7 @@ YEARS=list(range(2024,2041))
 def render_building_holiday_effect():
     setting=fetch_one("SELECT effect FROM building_visual_settings WHERE id=1")
     effect=setting["effect"] if setting else "off"
-    symbols={"snow":"❄","march":"🔴⚪","liberation":"🇧🇬","easter":"🐣"}
+    symbols={"snow":"❄","march":"🔴⚪","liberation":"🇧🇬","easter":"🐰 🌼 🧺 🐥 🥚"}
     if effect not in symbols:
         return
     # CSS-only, pointer-events disabled, automatically disappears after 10s.
@@ -497,8 +497,8 @@ def render_building_holiday_effect():
         drift=(-1 if i%2 else 1)*(12+(i*9%40))
         flakes.append(f'<span style="--x:{x}%;--delay:{delay}s;--duration:{duration}s;--size:{size}px;--drift:{drift}px">{html.escape(symbol)}</span>')
     st.markdown("""<style>
-    .building-holiday{position:fixed;inset:0;z-index:999;pointer-events:none;overflow:hidden;animation:bh-end 0s 10s forwards}
-    .building-holiday span{position:absolute;top:-10vh;left:var(--x);font-size:var(--size);white-space:nowrap;opacity:0;animation:bh-fall var(--duration) linear var(--delay) 1 both}
+    .building-holiday{position:fixed;inset:0;z-index:999;pointer-events:none;overflow:hidden;animation:bh-end 0s 20s forwards}
+    .building-holiday span{position:absolute;top:-10vh;left:var(--x);font-size:var(--size);white-space:nowrap;opacity:0;animation:bh-fall var(--duration) linear var(--delay) 2 both}
     @keyframes bh-fall{0%{transform:translate(0,-5vh) rotate(0);opacity:0}15%{opacity:.85}80%{opacity:.8}100%{transform:translate(var(--drift),110vh) rotate(190deg);opacity:0}}
     @keyframes bh-end{to{visibility:hidden}}
     @media(prefers-reduced-motion:reduce){.building-holiday{display:none}}
