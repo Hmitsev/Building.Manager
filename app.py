@@ -471,9 +471,8 @@ def payment_status_bg(v): return {"confirmed":"🟢 Платено","pending":"�
 def kind_bg(v): return {"entrance":"Такса вход","fro":"ФРО","old_debt":"Старо задължение"}.get(v,v)
 YEARS=list(range(2024,2041))
 
-# Server-side remembered login. The token is hashed in Neon and expires after
-# 30 days of inactivity. Streamlit itself cannot issue an HttpOnly cookie;
-# this compatibility mode uses the URL until a server-side cookie endpoint exists.
+# Persistent browser login. Token stays in browser localStorage, not in URL.
+# Server stores only its hash. Expires after 30 days without activity.
 def _building_token_hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -482,12 +481,11 @@ def _building_start_remembered_login(user_id):
     token=secrets.token_urlsafe(32)
     execute("INSERT INTO building_login_sessions(user_id,token_hash) VALUES(%s,%s)",(user_id,_building_token_hash(token)))
     st.session_state["building_login_token"]=token
-    st.query_params["session"]=token
 
 
-def _building_restore_login():
-    token=st.session_state.get("building_login_token") or st.query_params.get("session")
-    if not isinstance(token,str) or len(token)>200 or len(token)<30:
+def _building_restore_login(token=None):
+    token=token or st.session_state.get("building_login_token")
+    if not isinstance(token,str) or not 30<=len(token)<=200:
         return None
     row=fetch_one("""SELECT u.* FROM building_login_sessions s
         JOIN users u ON u.id=s.user_id
@@ -495,26 +493,54 @@ def _building_restore_login():
           AND u.account_status='approved'""",(_building_token_hash(token),))
     if not row:
         st.session_state.pop("building_login_token",None)
-        st.query_params.pop("session",None)
         return None
     now=_time.time()
     if now-float(st.session_state.get("building_login_touch",0))>300:
         execute("UPDATE building_login_sessions SET last_seen=NOW() WHERE token_hash=%s",(_building_token_hash(token),))
         st.session_state["building_login_touch"]=now
     st.session_state["building_login_token"]=token
-    if st.query_params.get("session")!=token:
-        st.query_params["session"]=token
     return dict(row)
 
 
 def _building_logout():
-    token=st.session_state.get("building_login_token") or st.query_params.get("session")
+    # Browser storage must be cleared before the server-side token is revoked.
+    st.session_state["building_logout_pending"]=True
+
+
+def _building_finish_logout():
+    token=st.session_state.pop("building_login_token",None)
     if token:
         execute("DELETE FROM building_login_sessions WHERE token_hash=%s",(_building_token_hash(token),))
-    st.session_state.pop("building_login_token",None)
     st.session_state.pop("building_login_touch",None)
-    st.query_params.pop("session",None)
+    st.session_state.pop("building_logout_pending",None)
     logout_user()
+
+
+def _building_browser_token_component():
+    component_dir=Path("/tmp/building_manager_persistent_auth_v1")
+    component_dir.mkdir(parents=True,exist_ok=True)
+    (component_dir/"index.html").write_text('''<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;background:transparent"><script>
+const KEY="building_manager_remembered_login_v1";
+function send(value){window.parent.postMessage({isStreamlitMessage:true,type:"streamlit:setComponentValue",value:value},"*");}
+window.addEventListener("message",function(e){
+ if(!e.data||e.data.type!=="streamlit:render")return;
+ const args=e.data.args||{};
+ try{
+  if(args.action==="clear"){
+    localStorage.removeItem(KEY);
+    send({status:"cleared"});
+  }else{
+    if(args.token && typeof args.token==="string")localStorage.setItem(KEY,args.token);
+    send({status:"ready",token:localStorage.getItem(KEY)||null});
+  }
+ }catch(err){send({status:"unavailable"});}
+ window.parent.postMessage({isStreamlitMessage:true,type:"streamlit:setFrameHeight",height:0},"*");
+});
+window.parent.postMessage({isStreamlitMessage:true,type:"streamlit:componentReady",apiVersion:1},"*");
+</script></body></html>''',encoding="utf-8")
+    return components.declare_component("building_manager_persistent_auth_v1",path=str(component_dir))
+
+_building_browser_auth=_building_browser_token_component()
 
 def login_page():
     banner_candidates = [
@@ -1442,13 +1468,19 @@ def _set_neighbor_page(page_name):
     st.session_state.neighbor_page = page_name
 
 
-def neighbor_main_navigation():
+def neighbor_main_navigation(user):
     """Точно два native Streamlit бутона на ред без URL презареждане."""
     if "neighbor_page" not in st.session_state:
         st.session_state.neighbor_page = "Моите задължения"
 
+    apartment_label = ""
+    if user.get("apartment_id"):
+        apartment = fetch_one("SELECT apartment_number FROM apartments WHERE id=%s", (user["apartment_id"],))
+        if apartment and apartment.get("apartment_number") is not None:
+            apartment_label = f" · ап. {apartment['apartment_number']}"
+
     nav_items = [
-        ("Моите задължения", "🏠 Задължения"),
+        ("Моите задължения", f"🏠 Задължения{apartment_label}"),
         ("Архив", "🗂️ Архив"),
         ("Разходи", "💶 Разходи"),
         ("Технически проблем", "🛠️ Проблем"),
@@ -2755,7 +2787,26 @@ try:
     deactivate_subscriptions_from_old_vapid_key()
 except Exception:
     pass
-user=_building_restore_login()
+# Remove legacy URL token from earlier releases; it is never used for authentication.
+if "session" in st.query_params:
+    st.query_params.pop("session",None)
+# The component restores the token even after the browser/PWA is fully closed.
+# A loading state prevents showing the login form before browser storage responds.
+_browser_action="clear" if st.session_state.get("building_logout_pending") else "read"
+_browser_auth=_building_browser_auth(action=_browser_action,
+    token=st.session_state.get("building_login_token") if _browser_action=="read" else None,
+    key="building_persistent_auth",default={"status":"loading"})
+if _browser_action=="clear":
+    if isinstance(_browser_auth,dict) and _browser_auth.get("status") in ("cleared","unavailable"):
+        _building_finish_logout()
+        rerun()
+    st.info("Излизане от профила...")
+    st.stop()
+if not isinstance(_browser_auth,dict) or _browser_auth.get("status")=="loading":
+    st.info("Възстановяване на входа...")
+    st.stop()
+_browser_token=_browser_auth.get("token") if _browser_auth.get("status")=="ready" else None
+user=_building_restore_login(_browser_token)
 if not user:
     login_page()
     st.stop()
@@ -2783,7 +2834,7 @@ if user["role"] == "neighbor":
     with bell_col:
         notification_bell(user, "neighbor")
     
-    neighbor_main_navigation()
+    neighbor_main_navigation(user)
     
     page = st.session_state.neighbor_page
 else:
