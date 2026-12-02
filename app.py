@@ -174,7 +174,8 @@ button:disabled,button[disabled],[data-testid="stFormSubmitButton"] button:disab
 [data-testid="stSidebarCollapseButton"] svg path,
 [data-testid="stExpandSidebarButton"] svg path{stroke:#fff!important}
 /* Hide Streamlit settings/theme controls without affecting application buttons. */
-[data-testid="stMainMenu"],#MainMenu,[data-testid="stToolbar"],[data-testid="stDecoration"]{display:none!important}
+[data-testid="stMainMenu"],#MainMenu,[data-testid="stDecoration"]{display:none!important}
+[data-testid="stToolbar"]{display:flex!important;visibility:visible!important}
 /* Final forced dark-theme compatibility for OS/browser light mode */
 html,body,[data-testid="stAppViewContainer"],[data-testid="stMain"],.stMain,.stApp{background:#09111f!important;color:#f8fafc!important;color-scheme:dark!important}
 [data-testid="stHeader"],header[data-testid="stHeader"]{background:#09111f!important;color-scheme:dark!important}
