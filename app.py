@@ -3,6 +3,8 @@ import os
 import json
 import base64
 import hashlib
+import secrets
+import time as _time
 from datetime import date, datetime, time
 from decimal import Decimal
 from urllib.parse import quote
@@ -314,6 +316,14 @@ def initialize_database_schema():
     )""")
     execute("ALTER TABLE bank_payment_notices ADD COLUMN IF NOT EXISTS obligation_ids BIGINT[]")
     execute("CREATE INDEX IF NOT EXISTS idx_bank_notices_apartment ON bank_payment_notices(apartment_id,fee_type,status)")
+    execute("""CREATE TABLE IF NOT EXISTS building_login_sessions (
+        id BIGSERIAL PRIMARY KEY,
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        token_hash TEXT NOT NULL UNIQUE,
+        last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+    execute("CREATE INDEX IF NOT EXISTS idx_building_sessions_lookup ON building_login_sessions(token_hash,last_seen)")
     execute("CREATE INDEX IF NOT EXISTS idx_app_notifications_audience ON app_notifications(audience,created_at DESC)")
     # 30-day retention: notification/message history and announcements are removed automatically.
     execute("DELETE FROM app_notifications WHERE created_at < NOW() - INTERVAL '30 days'")
@@ -461,6 +471,51 @@ def payment_status_bg(v): return {"confirmed":"🟢 Платено","pending":"�
 def kind_bg(v): return {"entrance":"Такса вход","fro":"ФРО","old_debt":"Старо задължение"}.get(v,v)
 YEARS=list(range(2024,2041))
 
+# Server-side remembered login. The token is hashed in Neon and expires after
+# 30 days of inactivity. Streamlit itself cannot issue an HttpOnly cookie;
+# this compatibility mode uses the URL until a server-side cookie endpoint exists.
+def _building_token_hash(token):
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _building_start_remembered_login(user_id):
+    token=secrets.token_urlsafe(32)
+    execute("INSERT INTO building_login_sessions(user_id,token_hash) VALUES(%s,%s)",(user_id,_building_token_hash(token)))
+    st.session_state["building_login_token"]=token
+    st.query_params["session"]=token
+
+
+def _building_restore_login():
+    token=st.session_state.get("building_login_token") or st.query_params.get("session")
+    if not isinstance(token,str) or len(token)>200 or len(token)<30:
+        return None
+    row=fetch_one("""SELECT u.* FROM building_login_sessions s
+        JOIN users u ON u.id=s.user_id
+        WHERE s.token_hash=%s AND s.last_seen>=NOW()-INTERVAL '30 days'
+          AND u.account_status='approved'""",(_building_token_hash(token),))
+    if not row:
+        st.session_state.pop("building_login_token",None)
+        st.query_params.pop("session",None)
+        return None
+    now=_time.time()
+    if now-float(st.session_state.get("building_login_touch",0))>300:
+        execute("UPDATE building_login_sessions SET last_seen=NOW() WHERE token_hash=%s",(_building_token_hash(token),))
+        st.session_state["building_login_touch"]=now
+    st.session_state["building_login_token"]=token
+    if st.query_params.get("session")!=token:
+        st.query_params["session"]=token
+    return dict(row)
+
+
+def _building_logout():
+    token=st.session_state.get("building_login_token") or st.query_params.get("session")
+    if token:
+        execute("DELETE FROM building_login_sessions WHERE token_hash=%s",(_building_token_hash(token),))
+    st.session_state.pop("building_login_token",None)
+    st.session_state.pop("building_login_touch",None)
+    st.query_params.pop("session",None)
+    logout_user()
+
 def login_page():
     banner_candidates = [
         Path("assets/Twilight Luxury Residences with Crescent Moon.jpg"),
@@ -479,7 +534,7 @@ def login_page():
             u=fetch_one("SELECT u.*,a.apartment_number FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id WHERE lower(u.email)=lower(%s)",(email,))
             if u and verify_password(pw,u["password_hash"]):
                 if u["account_status"]!="approved": st.warning("Профилът очаква одобрение.")
-                else: login_user(dict(u)); rerun()
+                else: login_user(dict(u)); _building_start_remembered_login(u["id"]); rerun()
             else: st.error("Невалиден имейл или парола.")
     with b:
         apts=fetch_all("SELECT id,apartment_number FROM apartments WHERE active ORDER BY apartment_number")
@@ -2700,7 +2755,7 @@ try:
     deactivate_subscriptions_from_old_vapid_key()
 except Exception:
     pass
-user=current_user()
+user=_building_restore_login()
 if not user:
     login_page()
     st.stop()
@@ -2711,7 +2766,7 @@ if user["role"] == "neighbor":
         st.session_state.neighbor_page = "Моите задължения"
     with st.sidebar:
         if st.button("Изход", use_container_width=True, key="neighbor_logout"):
-            logout_user()
+            _building_logout()
             st.session_state.pop("neighbor_page", None)
             rerun()
     st.markdown(
@@ -2746,7 +2801,7 @@ else:
             st.session_state.staff_page = pages[0]
         page = st.radio("Навигация", pages, key="staff_page")
         if st.button("Изход", use_container_width=True, key="staff_logout"):
-            logout_user()
+            _building_logout()
             rerun()
 
 if user["role"] == "manager":
