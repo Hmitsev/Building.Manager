@@ -312,6 +312,7 @@ def initialize_database_schema():
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         resolved_at TIMESTAMPTZ
     )""")
+    execute("ALTER TABLE bank_payment_notices ADD COLUMN IF NOT EXISTS obligation_ids BIGINT[]")
     execute("CREATE INDEX IF NOT EXISTS idx_bank_notices_apartment ON bank_payment_notices(apartment_id,fee_type,status)")
     execute("CREATE INDEX IF NOT EXISTS idx_app_notifications_audience ON app_notifications(audience,created_at DESC)")
     # 30-day retention: notification/message history and announcements are removed automatically.
@@ -540,9 +541,9 @@ def payment_rows(apartment_id, year):
     return obligation_rows(apartment_id, int(year))
 
 def bank_notice_statuses(apartment_id):
-    notices=fetch_all("""SELECT fee_type FROM bank_payment_notices
-        WHERE apartment_id=%s AND status='pending' GROUP BY fee_type""",(apartment_id,))
-    return {r["fee_type"] for r in notices}
+    notices=fetch_all("""SELECT obligation_ids FROM bank_payment_notices
+        WHERE apartment_id=%s AND status='pending'""",(apartment_id,))
+    return {int(oid) for r in notices for oid in (r.get("obligation_ids") or [])}
 
 def apartment_ledger(
     apartment_id,
@@ -570,7 +571,7 @@ def apartment_ledger(
             display_status = "🔵 Друг / форсмажор"
         elif left <= 0:
             display_status = "🟢 Платено"
-        elif r["fee_type"] in bank_pending:
+        elif int(r["id"]) in bank_pending:
             display_status = "🟠 В изчакване (по банка)"
         elif paid > 0:
             display_status = "🟠 Частично"
@@ -894,11 +895,15 @@ def cashier_page(user):
     if b1.button("💵 В брой",use_container_width=True,disabled=not selected): record_payment_with_currency(apt["id"],selected,"cash",user["id"],note,currency); st.success("Плащането е записано."); rerun()
     if b2.button("🏦 По банка",use_container_width=True,disabled=not selected):
         record_payment_with_currency(apt["id"],selected,"bank",user["id"],note,currency)
-        selected_ids=[r["_id"] for r in selected]
+        selected_ids=[int(r["id"]) for r in selected]
         fee_rows=fetch_all("SELECT DISTINCT fee_type FROM obligations WHERE id=ANY(%s)",(selected_ids,))
         fee_types={r["fee_type"] for r in fee_rows}
         for fee_type in fee_types:
-            execute("UPDATE bank_payment_notices SET status='confirmed',resolved_at=NOW() WHERE apartment_id=%s AND fee_type=%s AND status='pending'",(apt["id"],fee_type))
+            notices=fetch_all("SELECT id,obligation_ids FROM bank_payment_notices WHERE apartment_id=%s AND fee_type=%s AND status='pending'",(apt["id"],fee_type))
+            for notice in notices:
+                pending_ids=set(notice.get("obligation_ids") or [])
+                if pending_ids and pending_ids.issubset(set(selected_ids)):
+                    execute("UPDATE bank_payment_notices SET status='confirmed',resolved_at=NOW() WHERE id=%s",(notice["id"],))
         st.success("Плащането е записано."); rerun()
     if b3.button("💳 Карта / NFC",use_container_width=True,disabled=not selected):
         if currency != "EUR": st.error("Картово плащане е разрешено само за EUR задължения."); return
@@ -1420,19 +1425,39 @@ def neighbor_main_navigation():
 
 @st.dialog("🏦 Плащане по банка")
 def neighbor_bank_payment_info(user):
+    selected=st.session_state.get("neighbor_bank_selected",[])
+    if not selected:
+        st.warning("Първо маркирайте месеците или задълженията, които искате да платите.")
+        return
+    ids=[int(r["id"]) for r in selected]
+    obligation_rows=fetch_all("SELECT id,fee_type FROM obligations WHERE apartment_id=%s AND id=ANY(%s)",(user["apartment_id"],ids))
+    valid_ids={int(r["id"]) for r in obligation_rows}
+    if len(valid_ids)!=len(set(ids)):
+        st.error("Избраните задължения не са валидни за този апартамент.")
+        return
+    kinds={r["fee_type"] for r in obligation_rows}
+    if not kinds.issubset({"entrance","fro"}):
+        st.warning("Банковото заявяване е достъпно за такса ВХОД и ФРО.")
+        return
+    amount=sum((Decimal(str(r["amount"])) for r in selected),Decimal("0"))
+    st.write(f"**Избрани позиции:** {len(ids)} · **Общо:** {amount:.2f}")
     st.markdown("**IBAN:** `BG13UBBS80021041494650`")
     st.markdown("**Получател:** ЕТ. СОБ П.ВЛАДИГЕРОВ 74")
     st.warning("**В ПОЯСНЕНИЕ ЗАДЪЛЖИТЕЛНО посочете НОМЕРА НА АПАРТАМЕНТА и дали сумата е за ВХОД или ФРО!**")
-    fee_label=st.radio("За какво е плащането?",["ВХОД","ФРО"],horizontal=True,key="bank_notice_fee")
-    fee_type="entrance" if fee_label=="ВХОД" else "fro"
-    if st.button("✅ Потвърди", type="primary", use_container_width=True, key="neighbor_bank_continue"):
-        existing=fetch_one("SELECT id FROM bank_payment_notices WHERE apartment_id=%s AND fee_type=%s AND status='pending' LIMIT 1",(user["apartment_id"],fee_type))
-        if not existing:
-            execute("INSERT INTO bank_payment_notices(apartment_id,user_id,fee_type) VALUES(%s,%s,%s)",(user["apartment_id"],user["id"],fee_type))
-            apartment=fetch_one("SELECT apartment_number FROM apartments WHERE id=%s",(user["apartment_id"],))
-            apt_num=apartment["apartment_number"] if apartment else user["apartment_id"]
-            create_app_notification("admin","bank_payment","Заявено плащане по банка",f"Апартамент {apt_num}: {fee_label}. Очаква проверка на банковия превод.","Плащания",user["apartment_id"],user["id"])
-        st.session_state["neighbor_bank_info_confirmed"] = True
+    if st.button("✅ Потвърди",type="primary",use_container_width=True,key="neighbor_bank_continue"):
+        apartment=fetch_one("SELECT apartment_number FROM apartments WHERE id=%s",(user["apartment_id"],))
+        apt_num=apartment["apartment_number"] if apartment else user["apartment_id"]
+        for fee_type in sorted(kinds):
+            fee_ids=[int(r["id"]) for r in obligation_rows if r["fee_type"]==fee_type]
+            existing=fetch_one("SELECT id,obligation_ids FROM bank_payment_notices WHERE apartment_id=%s AND fee_type=%s AND status='pending' ORDER BY id DESC LIMIT 1",(user["apartment_id"],fee_type))
+            if existing:
+                combined=sorted(set(existing.get("obligation_ids") or []) | set(fee_ids))
+                execute("UPDATE bank_payment_notices SET obligation_ids=%s WHERE id=%s",(combined,existing["id"]))
+            else:
+                execute("INSERT INTO bank_payment_notices(apartment_id,user_id,fee_type,obligation_ids) VALUES(%s,%s,%s,%s)",(user["apartment_id"],user["id"],fee_type,fee_ids))
+            fee_label="ВХОД" if fee_type=="entrance" else "ФРО"
+            create_app_notification("admin","bank_payment","Заявено плащане по банка",f"Апартамент {apt_num}: {fee_label}, {len(fee_ids)} позиции. Очаква проверка на превода.","Плащания",user["apartment_id"],user["id"])
+        st.session_state["neighbor_bank_info_confirmed"]=True
         st.rerun()
 
 def neighbor_page(user):
@@ -1440,9 +1465,13 @@ def neighbor_page(user):
     st.caption("🔄 За по-добра визуализация на таблицата завъртете телефона хоризонтално.")
     if not user.get("apartment_id"): st.info("Профилът не е свързан с обект."); return
     default_year=YEARS.index(date.today().year) if date.today().year in YEARS else 0
-    year=st.selectbox("Година",YEARS,index=default_year); apartment_ledger(user["apartment_id"],year,False)
+    year=st.selectbox("Година",YEARS,index=default_year)
+    selected_bank_rows, selected_bank_total=apartment_ledger(user["apartment_id"],year,True,key="neighbor_bank_ledger")
+    st.session_state["neighbor_bank_selected"] = selected_bank_rows
+    if selected_bank_rows:
+        st.info(f"Избрани задължения: {len(selected_bank_rows)} · Общо: {selected_bank_total:.2f}")
     st.divider()
-    if st.button("🏦 Плащане по банка", key="neighbor_bank_payment", use_container_width=True):
+    if st.button("🏦 Плащане по банка", key="neighbor_bank_payment", use_container_width=True,disabled=not selected_bank_rows):
         st.session_state["neighbor_bank_info_confirmed"] = False
         neighbor_bank_payment_info(user)
     if st.session_state.pop("neighbor_bank_info_confirmed", False):
