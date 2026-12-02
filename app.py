@@ -34,6 +34,8 @@ st._config.set_option("theme.base", "dark")
 st._config.set_option("theme.backgroundColor", "#09111f")
 st._config.set_option("theme.secondaryBackgroundColor", "#111b2c")
 st._config.set_option("theme.textColor", "#f8fafc")
+# Hide the Streamlit settings menu so users cannot switch to Light mode.
+st._config.set_option("client.toolbarMode", "minimal")
 
 st.markdown("""
 <style>
@@ -158,6 +160,8 @@ button:disabled,button[disabled],[data-testid="stFormSubmitButton"] button:disab
 }
 
 
+/* Hide Streamlit settings/theme controls without affecting application buttons. */
+[data-testid="stMainMenu"],#MainMenu,[data-testid="stToolbar"],[data-testid="stDecoration"]{display:none!important}
 /* Final forced dark-theme compatibility for OS/browser light mode */
 html,body,[data-testid="stAppViewContainer"],[data-testid="stMain"],.stMain,.stApp{background:#09111f!important;color:#f8fafc!important;color-scheme:dark!important}
 [data-testid="stHeader"],header[data-testid="stHeader"]{background:#09111f!important;color-scheme:dark!important}
