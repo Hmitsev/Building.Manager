@@ -345,6 +345,12 @@ def initialize_database_schema():
         public_key_fingerprint TEXT NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )""")
+    execute("""CREATE TABLE IF NOT EXISTS building_visual_settings (
+        id SMALLINT PRIMARY KEY DEFAULT 1,
+        effect VARCHAR(20) NOT NULL DEFAULT 'off',
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )""")
+    execute("INSERT INTO building_visual_settings(id,effect) VALUES(1,'off') ON CONFLICT(id) DO NOTHING")
     return True
 
 
@@ -473,6 +479,33 @@ YEARS=list(range(2024,2041))
 
 # Persistent browser login. Token stays in browser localStorage, not in URL.
 # Server stores only its hash. Expires after 30 days without activity.
+def render_building_holiday_effect():
+    setting=fetch_one("SELECT effect FROM building_visual_settings WHERE id=1")
+    effect=setting["effect"] if setting else "off"
+    symbols={"snow":"❄","march":"🔴⚪","liberation":"🇧🇬","easter":"🐣"}
+    if effect not in symbols:
+        return
+    # CSS-only, pointer-events disabled, automatically disappears after 10s.
+    import html
+    symbol=symbols[effect]
+    flakes=[]
+    for i in range(15):
+        x=(i*37+13)%97
+        delay=(i*7%19)/10
+        duration=5+(i*11%24)/10
+        size=17+(i*5%13)
+        drift=(-1 if i%2 else 1)*(12+(i*9%40))
+        flakes.append(f'<span style="--x:{x}%;--delay:{delay}s;--duration:{duration}s;--size:{size}px;--drift:{drift}px">{html.escape(symbol)}</span>')
+    st.markdown("""<style>
+    .building-holiday{position:fixed;inset:0;z-index:999;pointer-events:none;overflow:hidden;animation:bh-end 0s 10s forwards}
+    .building-holiday span{position:absolute;top:-10vh;left:var(--x);font-size:var(--size);white-space:nowrap;opacity:0;animation:bh-fall var(--duration) linear var(--delay) 1 both}
+    @keyframes bh-fall{0%{transform:translate(0,-5vh) rotate(0);opacity:0}15%{opacity:.85}80%{opacity:.8}100%{transform:translate(var(--drift),110vh) rotate(190deg);opacity:0}}
+    @keyframes bh-end{to{visibility:hidden}}
+    @media(prefers-reduced-motion:reduce){.building-holiday{display:none}}
+    </style>""",unsafe_allow_html=True)
+    st.markdown('<div class="building-holiday" aria-hidden="true">'+''.join(flakes)+'</div>',unsafe_allow_html=True)
+
+
 def _building_token_hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
@@ -2251,7 +2284,7 @@ def admin_panel(user):
         "Табло", "Апартаменти", "Регистрации", "Роли",
         "Плащания", "Исторически статус", "Експорт",
         "Технически проблеми", "Обяви", "Документи",
-        "Гласувания", "Паркоместа",
+        "Гласувания", "Паркоместа", "Празнични ефекти",
     ]
     admin_section = st.selectbox(
         "Административен модул",
@@ -2259,6 +2292,17 @@ def admin_panel(user):
         key="admin_active_section",
     )
     st.divider()
+    if admin_section == "Празнични ефекти":
+        st.subheader("🎉 Празнични ефекти")
+        choices={"off":"Изключени","snow":"❄️ Коледа: снежинки","march":"🔴⚪ Март: мартеници","liberation":"🇧🇬 3 март: трибагреник","easter":"🐣 Великден: яйца и цветя"}
+        saved=fetch_one("SELECT effect FROM building_visual_settings WHERE id=1")
+        active=saved["effect"] if saved and saved["effect"] in choices else "off"
+        selected=st.selectbox("Избери ефект",list(choices),index=list(choices).index(active),format_func=lambda k:choices[k],key="holiday_effect_select")
+        if st.button("💾 Запази ефекта",type="primary"):
+            execute("UPDATE building_visual_settings SET effect=%s,updated_at=NOW() WHERE id=1",(selected,))
+            st.success("Празничният ефект е запазен за всички профили.")
+            rerun()
+        st.caption("Ефектът се управлява ръчно, не се включва автоматично по дата.")
     if admin_section == "Табло":
         dashboard_base = fetch_one("""
             SELECT *
@@ -2537,36 +2581,10 @@ def admin_panel(user):
             hide_index=True
         )
     if admin_section == "Регистрации":
-        # Корекция само на профилната връзка с апартамент, без преместване на финансови записи.
-        apartments_for_registration=fetch_all("SELECT id,apartment_number FROM apartments ORDER BY apartment_number")
-        apartment_by_id={a["id"]:a["apartment_number"] for a in apartments_for_registration}
-        apartment_ids=list(apartment_by_id)
-
-        def edit_registration_apartment(record, prefix):
-            if not apartment_ids:
-                st.warning("Няма въведени апартаменти.")
-                return
-            current_id=record.get("apartment_id")
-            selected_id=st.selectbox(
-                "Апартамент", apartment_ids,
-                index=apartment_ids.index(current_id) if current_id in apartment_ids else 0,
-                format_func=lambda aid:f"Ап. {apartment_by_id[aid]}",
-                key=f"{prefix}_apartment_{record['id']}",
-            )
-            if selected_id != current_id:
-                st.warning("Промяната ще свърже профила с друг апартамент. Проверете номера преди запазване.")
-            if st.button("💾 Запази апартамента",key=f"{prefix}_save_apartment_{record['id']}",disabled=selected_id==current_id):
-                execute("UPDATE users SET apartment_id=%s WHERE id=%s AND account_status IN ('pending','approved')",(selected_id,record["id"]))
-                audit(user["id"],"change_registered_apartment","user",record["id"],f"{current_id} -> {selected_id}")
-                st.success("Апартаментът на регистрацията е коригиран.")
-                rerun()
-
         regs=fetch_all("SELECT u.id,u.first_name,u.last_name,u.email,a.apartment_number FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id WHERE u.account_status='pending'")
         for x in regs:
             c1,c2,c3,c4=st.columns([4,1,1,1])
             c1.write(f"**{x['first_name']} {x['last_name']}** · ап. {x['apartment_number']} · {x['email']}")
-            with c1.expander("✏️ Коригирай апартамента",expanded=False):
-                edit_registration_apartment(x,"pending")
             if c2.button("Одобри",key=f"ok{x['id']}"):
                 execute("UPDATE users SET account_status='approved' WHERE id=%s",(x["id"],)); rerun()
             if c3.button("Откажи",key=f"no{x['id']}"):
@@ -2585,15 +2603,6 @@ def admin_panel(user):
                 if d2.button("Отказ",key=f"canceldel{x['id']}"):
                     st.session_state.pop(f"confirm_delete_registration_{x['id']}",None)
                     rerun()
-        st.divider()
-        st.subheader("Архив на одобрените регистрации")
-        approved_regs=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,u.apartment_id,a.apartment_number
-            FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id
-            WHERE u.account_status='approved' AND u.role='neighbor'
-            ORDER BY a.apartment_number NULLS LAST,u.first_name,u.last_name""")
-        for x in approved_regs:
-            with st.expander(f"{x['first_name']} {x['last_name']} · ап. {x.get('apartment_number') or 'непосочен'} · {x['email']}"):
-                edit_registration_apartment(x,"approved")
     if admin_section == "Роли":
         users=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,u.phone,u.role,u.account_status,a.apartment_number
                          FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id
@@ -2841,6 +2850,7 @@ if not isinstance(_browser_auth,dict) or _browser_auth.get("status")=="loading":
     st.info("Възстановяване на входа...")
     st.stop()
 _browser_token=_browser_auth.get("token") if _browser_auth.get("status")=="ready" else None
+render_building_holiday_effect()
 user=_building_restore_login(_browser_token)
 if not user:
     login_page()
