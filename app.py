@@ -29,6 +29,12 @@ st.set_page_config(page_title=APP_NAME, page_icon="🏢", layout="wide", initial
 # - schema initialization is cached per server process
 # - only the selected admin section is rendered
 # Business rules, payment allocation, historical import and audit logic stay unchanged.
+# Enforce the same dark appearance independently of browser/system theme.
+st._config.set_option("theme.base", "dark")
+st._config.set_option("theme.backgroundColor", "#09111f")
+st._config.set_option("theme.secondaryBackgroundColor", "#111b2c")
+st._config.set_option("theme.textColor", "#f8fafc")
+
 st.markdown("""
 <style>
 :root{--line:rgba(148,163,184,.16);--text:#f8fafc}.stApp{color:var(--text);background:radial-gradient(circle at 85% -10%,rgba(37,99,235,.18),transparent 30%),linear-gradient(180deg,#070b14,#09111f)}
@@ -453,10 +459,10 @@ def login_page():
             apt=st.selectbox("Апартамент / обект",list(amap) or ["Няма обекти"])
             c1,c2=st.columns(2); first=c1.text_input("Име"); last=c2.text_input("Фамилия")
             email=st.text_input("Имейл").strip().lower(); phone=st.text_input("Телефон")
-            pw=st.text_input("Парола",type="password"); pw2=st.text_input("Повтори паролата",type="password")
+            pw=st.text_input("Парола",type="password",placeholder="Минимум 9 символа"); pw2=st.text_input("Повтори паролата",type="password")
             reg=st.form_submit_button("Изпрати регистрация",use_container_width=True)
         if reg:
-            if not amap or not all([first,last,email,pw]) or pw!=pw2 or len(pw)<8: st.error("Провери данните и паролата.")
+            if not amap or not all([first,last,email,pw]) or pw!=pw2 or len(pw)<9: st.error("Провери данните и паролата.")
             else:
                 try:
                     new_user = execute("INSERT INTO users(email,password_hash,first_name,last_name,phone,role,apartment_id,account_status) VALUES(%s,%s,%s,%s,%s,'neighbor',%s,'pending') RETURNING id",(email,hash_password(pw),first,last,phone,amap[apt]),True)
