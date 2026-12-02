@@ -2537,10 +2537,36 @@ def admin_panel(user):
             hide_index=True
         )
     if admin_section == "Регистрации":
+        # Корекция само на профилната връзка с апартамент, без преместване на финансови записи.
+        apartments_for_registration=fetch_all("SELECT id,apartment_number FROM apartments ORDER BY apartment_number")
+        apartment_by_id={a["id"]:a["apartment_number"] for a in apartments_for_registration}
+        apartment_ids=list(apartment_by_id)
+
+        def edit_registration_apartment(record, prefix):
+            if not apartment_ids:
+                st.warning("Няма въведени апартаменти.")
+                return
+            current_id=record.get("apartment_id")
+            selected_id=st.selectbox(
+                "Апартамент", apartment_ids,
+                index=apartment_ids.index(current_id) if current_id in apartment_ids else 0,
+                format_func=lambda aid:f"Ап. {apartment_by_id[aid]}",
+                key=f"{prefix}_apartment_{record['id']}",
+            )
+            if selected_id != current_id:
+                st.warning("Промяната ще свърже профила с друг апартамент. Проверете номера преди запазване.")
+            if st.button("💾 Запази апартамента",key=f"{prefix}_save_apartment_{record['id']}",disabled=selected_id==current_id):
+                execute("UPDATE users SET apartment_id=%s WHERE id=%s AND account_status IN ('pending','approved')",(selected_id,record["id"]))
+                audit(user["id"],"change_registered_apartment","user",record["id"],f"{current_id} -> {selected_id}")
+                st.success("Апартаментът на регистрацията е коригиран.")
+                rerun()
+
         regs=fetch_all("SELECT u.id,u.first_name,u.last_name,u.email,a.apartment_number FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id WHERE u.account_status='pending'")
         for x in regs:
             c1,c2,c3,c4=st.columns([4,1,1,1])
             c1.write(f"**{x['first_name']} {x['last_name']}** · ап. {x['apartment_number']} · {x['email']}")
+            with c1.expander("✏️ Коригирай апартамента",expanded=False):
+                edit_registration_apartment(x,"pending")
             if c2.button("Одобри",key=f"ok{x['id']}"):
                 execute("UPDATE users SET account_status='approved' WHERE id=%s",(x["id"],)); rerun()
             if c3.button("Откажи",key=f"no{x['id']}"):
@@ -2559,6 +2585,15 @@ def admin_panel(user):
                 if d2.button("Отказ",key=f"canceldel{x['id']}"):
                     st.session_state.pop(f"confirm_delete_registration_{x['id']}",None)
                     rerun()
+        st.divider()
+        st.subheader("Архив на одобрените регистрации")
+        approved_regs=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,u.apartment_id,a.apartment_number
+            FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id
+            WHERE u.account_status='approved' AND u.role='neighbor'
+            ORDER BY a.apartment_number NULLS LAST,u.first_name,u.last_name""")
+        for x in approved_regs:
+            with st.expander(f"{x['first_name']} {x['last_name']} · ап. {x.get('apartment_number') or 'непосочен'} · {x['email']}"):
+                edit_registration_apartment(x,"approved")
     if admin_section == "Роли":
         users=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,u.phone,u.role,u.account_status,a.apartment_number
                          FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id
