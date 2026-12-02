@@ -894,7 +894,9 @@ def cashier_page(user):
     if b1.button("💵 В брой",use_container_width=True,disabled=not selected): record_payment_with_currency(apt["id"],selected,"cash",user["id"],note,currency); st.success("Плащането е записано."); rerun()
     if b2.button("🏦 По банка",use_container_width=True,disabled=not selected):
         record_payment_with_currency(apt["id"],selected,"bank",user["id"],note,currency)
-        fee_types={r["_fee_type"] for r in selected}
+        selected_ids=[r["_id"] for r in selected]
+        fee_rows=fetch_all("SELECT DISTINCT fee_type FROM obligations WHERE id=ANY(%s)",(selected_ids,))
+        fee_types={r["fee_type"] for r in fee_rows}
         for fee_type in fee_types:
             execute("UPDATE bank_payment_notices SET status='confirmed',resolved_at=NOW() WHERE apartment_id=%s AND fee_type=%s AND status='pending'",(apt["id"],fee_type))
         st.success("Плащането е записано."); rerun()
