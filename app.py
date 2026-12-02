@@ -160,6 +160,19 @@ button:disabled,button[disabled],[data-testid="stFormSubmitButton"] button:disab
 }
 
 
+/* Restore the sidebar navigation toggle on dark backgrounds. */
+[data-testid="stSidebarCollapsedControl"],
+[data-testid="stSidebarCollapseButton"],
+[data-testid="stExpandSidebarButton"]{visibility:visible!important;opacity:1!important;color:#fff!important;z-index:1000!important}
+[data-testid="stSidebarCollapsedControl"] button,
+[data-testid="stSidebarCollapseButton"] button,
+[data-testid="stExpandSidebarButton"] button{visibility:visible!important;opacity:1!important;color:#fff!important;background:rgba(30,41,59,.9)!important}
+[data-testid="stSidebarCollapsedControl"] svg,
+[data-testid="stSidebarCollapseButton"] svg,
+[data-testid="stExpandSidebarButton"] svg{color:#fff!important;stroke:#fff!important}
+[data-testid="stSidebarCollapsedControl"] svg path,
+[data-testid="stSidebarCollapseButton"] svg path,
+[data-testid="stExpandSidebarButton"] svg path{stroke:#fff!important}
 /* Hide Streamlit settings/theme controls without affecting application buttons. */
 [data-testid="stMainMenu"],#MainMenu,[data-testid="stToolbar"],[data-testid="stDecoration"]{display:none!important}
 /* Final forced dark-theme compatibility for OS/browser light mode */
