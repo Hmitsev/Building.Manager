@@ -2645,6 +2645,21 @@ def admin_panel(user):
             role=c2.selectbox("Роля",roles,index=roles.index(x["role"]) if x["role"] in roles else 0,key=f"role{x['id']}",label_visibility="collapsed")
             if c3.button("Запази",key=f"rs{x['id']}"):
                 execute("UPDATE users SET role=%s,account_status='approved' WHERE id=%s",(role,x["id"])); audit(user["id"],"change_role","user",x["id"],role); rerun()
+            # Approved users may have votes, payment and audit references.
+            # Revoke access instead of physically deleting financial/history records.
+            if x["id"] != user["id"] and x["role"] == "neighbor":
+                with st.expander(f"🗑️ Премахни достъпа: {x['first_name']} {x['last_name']}",expanded=False):
+                    st.warning("Това деактивира профила и Push известията му. Финансовите записи и историята на апартамента се запазват.")
+                    confirmation=st.checkbox("Потвърждавам премахването на достъпа",key=f"revoke_confirm_{x['id']}")
+                    if st.button("Премахни достъпа",key=f"revoke_user_{x['id']}",disabled=not confirmation):
+                        execute("UPDATE users SET account_status='rejected' WHERE id=%s AND role='neighbor'",(x["id"],))
+                        execute("DELETE FROM building_login_sessions WHERE user_id=%s",(x["id"],))
+                        execute("UPDATE push_subscriptions SET active=FALSE,updated_at=NOW() WHERE user_id=%s",(x["id"],))
+                        audit(user["id"],"revoke_neighbor_access","user",x["id"],"Access revoked; history retained")
+                        st.success("Достъпът е премахнат. Данните на апартамента са запазени.")
+                        rerun()
+            elif x["id"] == user["id"]:
+                st.caption("Не можете да премахнете собствения си администраторски профил.")
     if admin_section == "Плащания":
 
         st.subheader("Плащания")
