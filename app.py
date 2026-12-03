@@ -2606,6 +2606,7 @@ def admin_panel(user):
     if admin_section == "Роли":
         users=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,u.phone,u.role,u.account_status,a.apartment_number
                          FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id
+                         WHERE u.account_status='approved'
                          ORDER BY a.apartment_number NULLS LAST,u.first_name,u.last_name""")
 
         export_rows=[]
@@ -2660,6 +2661,21 @@ def admin_panel(user):
                         rerun()
             elif x["id"] == user["id"]:
                 st.caption("Не можете да премахнете собствения си администраторски профил.")
+        st.divider()
+        with st.expander("🗂️ Деактивирани профили (архив)",expanded=False):
+            inactive=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,u.account_status,a.apartment_number
+                FROM users u LEFT JOIN apartments a ON a.id=u.apartment_id
+                WHERE u.account_status='rejected' AND u.role='neighbor'
+                ORDER BY a.apartment_number NULLS LAST,u.first_name,u.last_name""")
+            if not inactive:
+                st.caption("Няма деактивирани съседски профили.")
+            for removed in inactive:
+                st.write(f"**{removed['first_name']} {removed['last_name']}** · ап. {removed.get('apartment_number') or 'без апартамент'} · {removed['email']}")
+                if st.button("Възстанови достъпа",key=f"restore_user_{removed['id']}"):
+                    execute("UPDATE users SET account_status='approved' WHERE id=%s AND role='neighbor' AND account_status='rejected'",(removed['id'],))
+                    audit(user['id'],"restore_neighbor_access","user",removed['id'],"Access restored")
+                    st.success("Достъпът е възстановен. Потребителят може да влезе отново.")
+                    rerun()
     if admin_section == "Плащания":
 
         st.subheader("Плащания")
