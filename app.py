@@ -335,6 +335,22 @@ def initialize_database_schema():
         UNIQUE(apartment_id,year,month)
     )""")
     execute("CREATE INDEX IF NOT EXISTS idx_parking_ev_status ON parking_ev_reports(status,submitted_at DESC)")
+    execute("ALTER TABLE parking_ev_reports ADD COLUMN IF NOT EXISTS payment_id BIGINT REFERENCES payments(id)")
+    execute("ALTER TABLE parking_ev_reports ADD COLUMN IF NOT EXISTS consumption_name TEXT")
+    execute("ALTER TABLE parking_ev_reports ADD COLUMN IF NOT EXISTS consumption_data BYTEA")
+    execute("ALTER TABLE parking_ev_reports ADD COLUMN IF NOT EXISTS consumption_mime VARCHAR(120)")
+    execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_parking_ev_payment ON parking_ev_reports(payment_id) WHERE payment_id IS NOT NULL")
+    execute("""CREATE TABLE IF NOT EXISTS parking_ev_access (
+        user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        active BOOLEAN NOT NULL DEFAULT FALSE,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_by BIGINT REFERENCES users(id)
+    )""")
+    execute("""INSERT INTO parking_ev_access(user_id,active)
+        SELECT u.id,TRUE FROM users u JOIN apartments a ON a.id=u.apartment_id
+        WHERE (LOWER(TRIM(u.email))='hristo.mitsev900@gmail.com' AND TRIM(a.apartment_number::text)='8')
+           OR (LOWER(TRIM(u.email))='georgipyaramov@gmail.com' AND TRIM(a.apartment_number::text)='38')
+        ON CONFLICT(user_id) DO NOTHING""")
     execute("CREATE INDEX IF NOT EXISTS idx_bank_notices_apartment ON bank_payment_notices(apartment_id,fee_type,status)")
     execute("""CREATE TABLE IF NOT EXISTS building_login_sessions (
         id BIGSERIAL PRIMARY KEY,
@@ -1577,11 +1593,10 @@ def payment_proof(upload):
         raise ValueError("Невалиден JPG файл.")
     return upload.name,data,mime
 def ev_allowed(user):
-    return (user.get("role")=="neighbor" and user.get("account_status")=="approved" and
-        (user.get("email") or "").strip().lower() in {
-            "hristo.mitsev900@gmail.com","georgipyaramov@gmail.com"} and
-        str((fetch_one("SELECT apartment_number FROM apartments WHERE id=%s",(user.get("apartment_id"),)) or {}).get("apartment_number")) ==
-        {"hristo.mitsev900@gmail.com":"8","georgipyaramov@gmail.com":"38"}.get((user.get("email") or "").strip().lower()))
+    if user.get("role")!="neighbor" or user.get("account_status")!="approved" or not user.get("apartment_id"):
+        return False
+    access=fetch_one("SELECT active FROM parking_ev_access WHERE user_id=%s",(user["id"],))
+    return bool(access and access["active"])
 @st.dialog("🏦 Плащане по банка")
 def neighbor_bank_payment_info(user):
     selected=st.session_state.get("neighbor_bank_selected",[])
@@ -1739,7 +1754,7 @@ def announcements_page():
 def parking_page(user):
     st.title("Паркоместа · електромобили")
     if not ev_allowed(user):
-        st.info("Отчитането на зарядна енергия е достъпно само за включените в пилотния проект профили.")
+        st.info("Заключено. Администраторът може да активира достъпа ви до отчетите за зарядна енергия.")
         return
     apt=fetch_one("SELECT apartment_number FROM apartments WHERE id=%s",(user["apartment_id"],))
     st.caption(f"Апартамент {apt['apartment_number']} · обща разпределителна мрежа")
@@ -1751,16 +1766,20 @@ def parking_page(user):
         month=c2.selectbox("Месец",list(range(1,13)),index=previous_month-1,format_func=lambda x:MONTHS.get(x,str(x)))
         kwh=st.number_input("Консумирана електроенергия (kWh)",min_value=0.0,max_value=100000.0,step=0.001,format="%.3f")
         amount=st.number_input("Дължима сума (€)",min_value=0.0,max_value=100000.0,step=0.01,format="%.2f")
+        consumption_file=st.file_uploader("Снимка или файл от бордовия компютър на автомобила с отчетената консумация (незадължително)",type=["pdf","png","jpg","jpeg"],help="Може да качите снимка на екрана от автомобила или PDF справка за изразходваните kWh. До 5 MB.")
         save=st.form_submit_button("Изпрати отчет към администратора",use_container_width=True)
     if save:
         if (year,month)>(previous_year,previous_month): st.error("Може да се отчита само приключил месец.")
         elif kwh<=0 or amount<=0: st.error("Въведете положителни kWh и сума.")
         else:
+            try: consumption_name,consumption_data,consumption_mime=payment_proof(consumption_file)
+            except ValueError as exc:
+                st.error(str(exc)); return
             existing=fetch_one("SELECT id,status FROM parking_ev_reports WHERE apartment_id=%s AND year=%s AND month=%s",(user["apartment_id"],year,month))
             if existing: st.warning("За този месец вече има отчет. За корекция се обърнете към администратора.")
             else:
-                report=execute("""INSERT INTO parking_ev_reports(apartment_id,user_id,year,month,kwh,amount)
-                    VALUES(%s,%s,%s,%s,%s,%s) RETURNING id""",(user["apartment_id"],user["id"],year,month,Decimal(str(kwh)),Decimal(str(amount))),True)
+                report=execute("""INSERT INTO parking_ev_reports(apartment_id,user_id,year,month,kwh,amount,consumption_name,consumption_data,consumption_mime)
+                    VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",(user["apartment_id"],user["id"],year,month,Decimal(str(kwh)),Decimal(str(amount)),consumption_name,consumption_data,consumption_mime),True)
                 create_app_notification("admin","parking_ev","Нов отчет за зарядна енергия",f"Ап. {apt['apartment_number']} · {MONTHS.get(month)} {year} · {kwh:.3f} kWh · {amount:.2f} €","Паркоместа",report["id"],user["id"])
                 audit(user["id"],"ev_report","parking_ev_report",report["id"],f"{year}-{month}; {kwh} kWh; {amount} EUR")
                 st.success("Отчетът е изпратен."); rerun()
@@ -1784,7 +1803,46 @@ def parking_page(user):
                         rerun()
 def admin_parking_page(user):
     st.subheader("Зарядна енергия · управление")
-    st.caption("Пилотен достъп: ап. 8 и ап. 38. Плащанията се потвърждават само след проверка на банковото извлечение.")
+    st.caption("Отметките определят кой съсед може да подава отчети. Плащанията се потвърждават след проверка на банковото извлечение.")
+    st.markdown("#### Активни участници")
+    residents=fetch_all("""SELECT u.id,u.first_name,u.last_name,u.email,a.apartment_number,
+        COALESCE(p.active,FALSE) AS active FROM users u
+        JOIN apartments a ON a.id=u.apartment_id
+        LEFT JOIN parking_ev_access p ON p.user_id=u.id
+        WHERE u.role='neighbor' AND u.account_status='approved'
+        ORDER BY a.apartment_number,u.last_name,u.first_name""")
+    active_count=0
+    with st.form("ev_access_form"):
+        selections={}
+        for resident in residents:
+            uid=int(resident["id"])
+            enabled=st.checkbox(f"Ап. {resident['apartment_number']} · {resident['first_name']} {resident['last_name']} · {resident['email']}",value=bool(resident['active']),key=f"ev_access_{uid}")
+            selections[uid]=enabled
+            active_count+=int(enabled)
+        if st.form_submit_button("Запази активните съседи",use_container_width=True):
+            for uid,enabled in selections.items():
+                execute("""INSERT INTO parking_ev_access(user_id,active,updated_by)
+                    VALUES(%s,%s,%s) ON CONFLICT(user_id) DO UPDATE
+                    SET active=EXCLUDED.active,updated_by=EXCLUDED.updated_by,updated_at=NOW()""",(uid,enabled,user["id"]))
+            audit(user["id"],"ev_access_update","parking_ev_access",user["id"],f"active={sum(selections.values())}")
+            st.success("Достъпът е обновен."); rerun()
+    st.caption(f"Активни участници: {active_count}")
+    today=date.today()
+    target_year=today.year-1 if today.month==1 else today.year
+    target_month=12 if today.month==1 else today.month-1
+    st.markdown(f"#### Очаквани отчети · {MONTHS.get(target_month)} {target_year}")
+    expected=fetch_all("""SELECT u.first_name,u.last_name,a.apartment_number,r.status,r.kwh,r.amount
+        FROM parking_ev_access p JOIN users u ON u.id=p.user_id
+        JOIN apartments a ON a.id=u.apartment_id
+        LEFT JOIN parking_ev_reports r ON r.user_id=u.id AND r.year=%s AND r.month=%s
+        WHERE p.active=TRUE AND u.role='neighbor' AND u.account_status='approved'
+        ORDER BY a.apartment_number""",(target_year,target_month))
+    if not expected: st.info("Няма активни участници.")
+    else:
+        for resident in expected:
+            status=({"reported":"Отчет подаден · очаква плащане","pending":"Заявено банково плащане","confirmed":"Платено"}.get(resident["status"],"Очаква се отчет"))
+            st.write(f"Ап. {resident['apartment_number']} · {resident['first_name']} {resident['last_name']} · **{status}**")
+    st.divider()
     rows=fetch_all("""SELECT r.*,a.apartment_number,u.first_name,u.last_name,u.email
         FROM parking_ev_reports r JOIN apartments a ON a.id=r.apartment_id
         JOIN users u ON u.id=r.user_id ORDER BY CASE r.status WHEN 'pending' THEN 0 WHEN 'reported' THEN 1 ELSE 2 END,r.year DESC,r.month DESC""")
@@ -1793,12 +1851,38 @@ def admin_parking_page(user):
         with st.expander(f"Ап. {row['apartment_number']} · {row['first_name']} {row['last_name']} · {MONTHS.get(row['month'])} {row['year']} · {row['status']}"):
             st.write(f"**Потребление:** {row['kwh']} kWh · **Сума:** {row['amount']:.2f} €")
             st.write(f"**Имейл:** {row['email']} · **Статус:** {row['status']}")
+            if row.get("consumption_data"):
+                st.download_button("Изтегли снимката / справката от автомобила",bytes(row["consumption_data"]),row["consumption_name"] or "consumption",row["consumption_mime"] or "application/octet-stream",key=f"ev_consumption_{row['id']}")
             if row.get("proof_data"):
                 st.download_button("Изтегли платежното извлечение",bytes(row["proof_data"]),row["proof_name"] or "proof",row["proof_mime"] or "application/octet-stream",key=f"ev_download_{row['id']}")
-            if row["status"]=="pending" and st.button("Потвърди получен банков превод",key=f"ev_confirm_{row['id']}"):
-                execute("UPDATE parking_ev_reports SET status='confirmed',confirmed_at=NOW(),confirmed_by=%s WHERE id=%s AND status='pending'",(user["id"],row["id"]))
-                audit(user["id"],"confirm_ev_bank","parking_ev_report",row["id"],f"{row['amount']} EUR")
-                st.success("Плащането е потвърдено."); rerun()
+            if row["status"]=="pending":
+                method=st.radio("Къде да постъпи сумата?",["bank","cash"],format_func=lambda x:"Банкова сметка" if x=="bank" else "В брой",horizontal=True,key=f"ev_method_{row['id']}")
+                st.caption("Направление: Зарядна енергия / Паркоместа. Сумата ще се включи в Каса само след потвърждение.")
+                if st.button("Потвърди и добави прихода",key=f"ev_confirm_{row['id']}",type="primary"):
+                    # One database statement makes the ledger entry and status change atomic.
+                    # A deterministic payment number prevents duplicate income on retries.
+                    result=execute("""WITH source AS (
+                        SELECT id,apartment_id,amount,year,month FROM parking_ev_reports
+                        WHERE id=%s AND status='pending' AND payment_id IS NULL
+                    ), inserted AS (
+                        INSERT INTO payments(payment_number,apartment_id,amount,payment_method,status,
+                            payment_date,note,created_by,confirmed_by,confirmed_at,source_currency)
+                        SELECT 'EV-' || id::text,apartment_id,amount,%s,'confirmed',CURRENT_DATE,
+                            'Зарядна енергия / Паркоместа · ' || LPAD(month::text,2,'0') || '/' || year::text,
+                            %s,%s,NOW(),'EUR' FROM source
+                        ON CONFLICT(payment_number) DO NOTHING RETURNING id,payment_number
+                    )
+                    UPDATE parking_ev_reports r SET status='confirmed',confirmed_at=NOW(),
+                        confirmed_by=%s,payment_id=i.id
+                    FROM inserted i WHERE r.id=%s AND i.payment_number='EV-' || r.id::text
+                    RETURNING r.id,r.payment_id""",(row["id"],method,user["id"],user["id"],user["id"],row["id"]),True)
+                    if result:
+                        audit(user["id"],"confirm_ev_income","parking_ev_report",row["id"],f"{row['amount']} EUR; {method}; payment={result['payment_id']}")
+                        st.success("Плащането е потвърдено и приходът е добавен в Каса."); rerun()
+                    else:
+                        st.warning("Не е добавен приход. Проверете дали плащането вече е отчетено.")
+            elif row["status"]=="confirmed":
+                st.success("Приходът е потвърден и отчетен в Каса.")
     st.divider()
     st.subheader("Месечни такси · подадени банкови известия")
     notices=fetch_all("""SELECT n.id,n.status,n.created_at,n.fee_type,n.proof_name,n.proof_data,n.proof_mime,
